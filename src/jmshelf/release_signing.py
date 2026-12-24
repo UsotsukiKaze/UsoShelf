@@ -10,7 +10,7 @@ from Crypto.Signature import eddsa
 
 
 # Configured by scripts/configure-release-signing.py; never trust a key from a manifest.
-RELEASE_PUBLIC_KEY = "raiun+zbj9CdsJ7nQ+lef5oiA1XwKE8M/+oUGeHcyZI="
+RELEASE_PUBLIC_KEY = "j5VYF8u/9UflyY382aP5xNTuoiZVo3MpIK8Fji9c74s="
 
 
 def canonical_payload(payload: dict[str, Any]) -> bytes:
