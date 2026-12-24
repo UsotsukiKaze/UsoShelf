@@ -38,10 +38,11 @@ def test_settings_and_multi_plate_query_controls_are_present() -> None:
     assert "metadata.items" in javascript
     assert "这部作品已经在书架中" in javascript
     assert "补齐到书架" in javascript
-    assert 'id="sanity-mode"' in html
-    assert 'id="detail-cover-privacy-start"' in html
+    assert html.count('id="sanity-mode"') == 1
+    assert 'id="sanity-mode"' in html.split('id="settings-form"')[1].split('</form>')[0]
+    assert 'id="detail-rating"' in html
     assert 'data-action="choose-comic-cover"' in javascript
-    assert "coverPrivacyMask" in javascript
+    assert "function hasNonHTag" in javascript
 
 
 def test_preview_loading_uses_staged_motion_and_four_page_status() -> None:
@@ -73,7 +74,10 @@ def test_application_update_controls_and_endpoints_are_wired() -> None:
     assert "'/api/app/update/download'" in javascript
     assert "'/api/app/update/apply'" in javascript
     assert "'/api/app/about'" in javascript
-    assert "runStartupNetworkTasks" in javascript
+    assert 'id="launch-screen"' in html
+    assert "setTimeout(enterApplication, launchWait)" in javascript
+    assert "Math.min(3000, desktopDeadline - Date.now())" in javascript
+    assert "pollLibraryCheck(resolve)" in javascript
     assert 'id="app-update-current"' in html
     assert 'id="app-update-target"' in html
     assert "app-update-summary" in html
@@ -90,15 +94,15 @@ def test_jm_favorites_and_startup_library_update_ui_are_wired() -> None:
     assert 'data-action="add-favorite-to-shelf"' in html
     assert "addFavoriteToShelf(comic)" in javascript
     assert "/api/provider/favorites/${encodeURIComponent(albumId)}/shelf" in javascript
-    assert 'id="library-update-dialog"' in html
+    assert 'id="home-updates"' in html
     assert "'/api/library-series/startup-check'" in javascript
     assert "/api/provider/favorites?" in javascript
     assert "remote-favorite-card" in javascript
-    assert "showStartupLibraryUpdates" in javascript
+    assert "renderHomeUpdates" in javascript
     assert ".remote-favorite-card .card-cover img" in stylesheet
-    assert ".library-update-item" in stylesheet
-    assert "library-update-cover" in javascript
-    assert ".library-update-cover" in stylesheet
+    assert ".update-lead" in stylesheet
+    assert "updateProgress" in javascript
+    assert ".update-track" in stylesheet
 
 
 def test_login_result_is_separate_from_favorites_refresh() -> None:
@@ -121,10 +125,10 @@ def test_jmonline_search_recommendations_and_library_sort_are_wired() -> None:
     assert 'id="library-sort"' in html
     assert 'value="most-read"' in html
     assert 'value="unread"' in html
-    assert "/api/online/search?" in javascript
+    assert "fetchOnlinePage('/api/online/search'" in javascript
     assert "/api/online/recommendations?${params}" in javascript
-    assert "metadataActive < 3" in javascript
-    assert "albumIds: [sourceId], priority" in javascript
+    assert "metadataQueue.splice(0, 3)" in javascript
+    assert "body: { albumIds, priority, requestToken }" in javascript
     assert "IntersectionObserver" in javascript
     assert "rootMargin: '900px 0px'" in javascript
     assert "scheduleOnlinePreviewPreloads" not in javascript
@@ -134,7 +138,8 @@ def test_jmonline_search_recommendations_and_library_sort_are_wired() -> None:
     assert 'id="online-clear-temp-cache"' in html
     assert "'/api/online/cache'" in javascript
     assert "data-cover-fallback" in javascript
-    assert "fetchpriority=\"high\"" in javascript
+    assert "entry.target.fetchPriority" in javascript
+    assert "data-cover-src" in javascript
     assert "/api/comics/${comic.id}/read" in javascript
     assert "sortLibraryItems" in javascript
     assert ".online-search-panel" in stylesheet
@@ -187,7 +192,7 @@ def test_native_multi_p_series_has_direct_chapter_layout_and_one_book_count() ->
     javascript = (ROOT / "public" / "app.js").read_text(encoding="utf-8")
     stylesheet = (ROOT / "public" / "styles.css").read_text(encoding="utf-8")
     assert "source-series-card" in javascript
-    assert "JM MULTI-P" in javascript
+    assert "is-resume-chapter" in javascript
     assert 'data-action="read-source-series-comic"' in javascript
     assert "query-source-series" in javascript
     assert "items.slice(0, 4)" in javascript
@@ -217,7 +222,11 @@ def test_library_type_quick_filters_are_wired() -> None:
     javascript = (ROOT / "public" / "app.js").read_text(encoding="utf-8")
     stylesheet = (ROOT / "public" / "styles.css").read_text(encoding="utf-8")
     assert 'id="library-filter"' in html
-    assert '>ALL</button>' in html
+    assert '>全部</button>' in html
+    assert 'id="resume-section"' not in html
+    assert 'data-action="resume-book"' in javascript
+    assert 'id="queue-toggle"' in html
+    assert "search.setAttribute('form', 'online-search-form')" in javascript
     assert 'data-library-filter="custom"' in html
     assert 'data-library-filter="source"' in html
     assert 'data-library-filter="standalone"' in html
@@ -238,7 +247,7 @@ def test_context_menus_status_copy_and_prominent_delete_controls_are_present() -
     assert "加入待读" in javascript
     assert "已连接 JM" in javascript
     assert "仅监听 127.0.0.1" not in html
-    assert 'class="button danger" data-action="remove-comic"' in html
+    assert 'data-action="remove-comic" aria-label="移出书架"' in html
     assert 'id="confirm-alternative"' in html
     assert "choice === 'alternative'" in javascript
     assert 'class="button danger hidden" id="delete-collection"' in html
@@ -248,8 +257,8 @@ def test_context_menus_status_copy_and_prominent_delete_controls_are_present() -
     assert "'/api/caches'" in javascript
     assert "'/api/caches/clear'" in javascript
     assert "cacheComics(comics.slice(0, 2), { notify: false, progressive: true })" in javascript
-    assert "remoteFavorite || !state.settings.sanityMode" in javascript
-    assert 'id="detail-cover-privacy-settings"' in html
+    assert "function visibleComic" in javascript
+    assert 'id="detail-cover-privacy-settings"' not in html
 
 
 def test_download_queue_and_collection_drag_drop_are_present() -> None:

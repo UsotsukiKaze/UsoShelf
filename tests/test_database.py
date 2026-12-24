@@ -286,3 +286,14 @@ def test_source_series_update_state_and_new_member_are_preserved() -> None:
     assert expanded["memberIds"] == [first["id"], second["id"], third["id"]]
     assert expanded["updateAvailableCount"] == 0
     database.close()
+
+
+def test_reading_progress_preserves_comic_update_time() -> None:
+    database = LibraryDatabase()
+    comic = database.upsert_comic({"title": "一", "pageCount": 7})
+    database.record_comic_open(comic["id"])
+    updated = database.update_comic(comic["id"], {"progressPage": 4, "lastReadAt": "2026-01-02"})
+    assert updated["updatedAt"] == comic["updatedAt"]
+    assert updated["progressPage"] == 4
+    assert updated["lastReadAt"] == "2026-01-02"
+    database.close()

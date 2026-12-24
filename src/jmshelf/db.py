@@ -319,7 +319,8 @@ class LibraryDatabase:
                     "rootPath", "storageKind", "coverPath", "pageCount", "storageComplete",
                 )}}
         comic_id = existing["id"] if existing else str(uuid.uuid4())
-        timestamp = now_iso()
+        progress_only = existing and data.keys() <= {"id", "progressPage", "lastReadAt", "readCount"}
+        timestamp = existing["updatedAt"] if progress_only else now_iso()
 
         def value(key: str, default: Any) -> Any:
             return data[key] if key in data and data[key] is not None else (existing.get(key, default) if existing else default)
@@ -811,6 +812,13 @@ class LibraryDatabase:
             "comicIds": ordered_ids,
             "addedCount": len(ordered_ids) - len(linked_ids),
         }
+
+    def content_ratings(self) -> dict[str, str]:
+        with self.lock:
+            rows = self.connection.execute(
+                "SELECT key, value FROM settings WHERE key GLOB 'rating.*'"
+            ).fetchall()
+        return {row["key"][7:]: row["value"] for row in rows if row["value"] in {"safe", "adult"}}
 
     def get_setting(self, key: str, fallback: str = "") -> str:
         with self.lock:

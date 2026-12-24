@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Callable
 
 from .db import LibraryDatabase, now_iso
@@ -39,6 +40,7 @@ class SeriesUpdateChecker:
         self._worker: threading.Thread | None = None
         self._lock = threading.RLock()
         self._checking: set[str] = set()
+        self._daily_key = "library.dailyRefresh"
         self._startup_status: dict[str, Any] = {
             "state": "waiting",
             "startedAt": None,
@@ -72,6 +74,30 @@ class SeriesUpdateChecker:
         interval = min(self.check_interval, timedelta(minutes=15)) if series.get("updateError") else self.check_interval
         return now - last_checked.astimezone(UTC) >= interval
 
+    def _refresh_members(self, source: str, members: list[dict[str, Any]], manifest: dict[str, Any]) -> None:
+        # inspect_series already cached the album. Never download covers or replace local edits.
+        rows = self.database.get_online_metadata([source])
+        if not rows:
+            return
+        album = rows[0]
+        titles = {str(item["sourceId"]): item.get("title") for item in manifest.get("items", []) if item.get("sourceId")}
+        for member in members:
+            if self._closing.is_set():
+                return
+            patch = {key: album[key] for key in (
+                "authors", "tags", "works", "actors", "publishedAt", "updatedAtSource", "description"
+            ) if album.get(key) and album[key] != member.get(key)}
+            if member.get("seriesId"):
+                title = titles.get(str(member.get("sourceId")))
+                if album.get("title") and album["title"] != member.get("seriesTitle"):
+                    patch["seriesTitle"] = album["title"]
+            else:
+                title = album.get("title")
+            if title and title != member.get("title"):
+                patch["title"] = title
+            if patch:
+                self.database.update_comic(member["id"], patch)
+
     def check(self, series_id: str, *, background: bool = False) -> dict[str, Any]:
         series = self.database.get_library_series(series_id)
         if not series:
@@ -87,6 +113,7 @@ class SeriesUpdateChecker:
             # Update checks must query JM, not re-label an old card cache as a
             # successful check and postpone the next attempt for a full day.
             manifest = self.provider.inspect_series(source_series_id, fresh=True, background=background)
+            self._refresh_members(source_series_id, series["members"], manifest)
             known_source_ids = {
                 str(member["sourceId"])
                 for member in series.get("members", [])
@@ -136,7 +163,7 @@ class SeriesUpdateChecker:
                 continue
         return results
 
-    def check_all(self) -> list[dict[str, Any]]:
+    def check_all(self, *, publish: bool = False) -> list[dict[str, Any]]:
         """Force one check for every eligible series, used once per app startup."""
         eligible = [
             series for series in self.database.list_library_series()
@@ -156,15 +183,20 @@ class SeriesUpdateChecker:
                     self._enqueue_new_items(result)
                     results.append(result)
                 except Exception:
-                    # Errors are persisted by check(); continue checking other series.
+                    with self._lock:
+                        if publish:
+                            self._startup_status["failedCount"] += 1
                     continue
+                if publish:
+                    with self._lock:
+                        self._startup_status["checkedCount"] += 1
         return results
 
     def _enqueue_new_items(self, result: dict[str, Any]) -> None:
-        if not result.get("newItems") or self.enqueue_updates is None:
+        if not result.get("newItems"):
             return
         try:
-            result["updateTasks"] = self.enqueue_updates(result)
+            result["updateTasks"] = self.enqueue_updates(result) if self.enqueue_updates else []
         except Exception as exc:
             result["updateTasks"] = list(getattr(exc, "update_tasks", []))
             result["updateError"] = str(exc) or type(exc).__name__
@@ -172,6 +204,19 @@ class SeriesUpdateChecker:
         if result.get("updateTasks"):
             with self._lock:
                 self._tracked_tasks[result["series"]["id"]] = result["updateTasks"]
+
+        with self._lock:
+            series = result["series"]
+            updates = self._startup_status["updates"]
+            updates[:] = [item for item in updates if item["seriesId"] != series["id"]]
+            updates.insert(0, {
+                "seriesId": series["id"],
+                "displayName": series["displayName"],
+                "newCount": result["newCount"],
+                "items": result["newItems"],
+                "tasks": result.get("updateTasks", []),
+                "error": result.get("updateError", ""),
+            })
 
     def _poll_task_results(self) -> None:
         if self.task_status is None:
@@ -195,7 +240,26 @@ class SeriesUpdateChecker:
 
     def startup_snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return deepcopy(self._startup_status)
+            snapshot = deepcopy(self._startup_status)
+        completed = failed = pending = 0
+        for update in snapshot["updates"]:
+            if update["error"]:
+                failed += max(0, update["newCount"] - len(update["tasks"]))
+            if self.task_status is None:
+                continue
+            for task in update["tasks"]:
+                try:
+                    status = self.task_status(task)
+                except Exception:
+                    status = "failed"
+                if status == "completed":
+                    completed += 1
+                elif status in {"queued", "running"}:
+                    pending += 1
+                else:
+                    failed += 1
+        snapshot.update(updateCompletedCount=completed, updateFailedCount=failed, updatePendingCount=pending)
+        return snapshot
 
     def start(self) -> None:
         with self._lock:
@@ -211,63 +275,75 @@ class SeriesUpdateChecker:
             worker.join(timeout=max(0.0, timeout))
         return worker is None or not worker.is_alive()
 
+    def _daily_refresh(self, today: str) -> None:
+        series = self.database.list_library_series()
+        eligible = [item for item in series if item.get("updateSupported") and item.get("autoUpdateEnabled")]
+        covered = {str(item["sourceSeriesId"]) for item in eligible}
+        remaining: dict[str, list[dict[str, Any]]] = {}
+        for comic in self.database.list_comics():
+            source = comic.get("seriesId") or comic.get("sourceId")
+            if source and str(source) not in covered:
+                remaining.setdefault(str(source), []).append(comic)
+        with self._lock:
+            self._startup_status.update(
+                state="checking", startedAt=now_iso(), completedAt=None, updates=[],
+                eligibleCount=len(eligible) + len(remaining), checkedCount=0, failedCount=0,
+            )
+        self.check_all(publish=True)
+        for source, members in remaining.items():
+            if self._closing.is_set():
+                return
+            try:
+                manifest = self.provider.inspect_series(source, fresh=True, background=True)
+                self._refresh_members(source, members, manifest)
+                counter = "checkedCount"
+            except Exception:
+                counter = "failedCount"
+            with self._lock:
+                self._startup_status[counter] += 1
+        if self._closing.is_set():
+            return
+        with self._lock:
+            self._startup_status["state"] = "updating"
+        self._save_daily(today)
+        deadline = time.monotonic() + self.update_wait_seconds
+        while self.startup_snapshot()["updatePendingCount"] and time.monotonic() < deadline:
+            if self._closing.wait(min(.5, max(0, deadline - time.monotonic()))):
+                return
+        self._poll_task_results()
+        with self._lock:
+            self._startup_status.update(state="complete", completedAt=now_iso())
+        self._save_daily(today)
+
+    def _save_daily(self, today: str) -> None:
+        with self._lock:
+            saved = dict(self._startup_status, date=today)
+            value = json.dumps(saved, ensure_ascii=False)
+        self.database.set_setting(self._daily_key, value)
+
     def _run(self) -> None:
         if self._closing.wait(self.initial_delay_seconds):
             return
-        eligible_count = sum(
-            bool(series.get("updateSupported") and series.get("autoUpdateEnabled"))
-            for series in self.database.list_library_series()
-        )
-        with self._lock:
-            self._startup_status.update({
-                "state": "checking",
-                "startedAt": now_iso(),
-                "eligibleCount": eligible_count,
-            })
-        results = self.check_all()
-        updates = [
-            {
-                "seriesId": result["series"]["id"],
-                "displayName": result["series"]["displayName"],
-                "newCount": result["newCount"],
-                "items": result["newItems"],
-                "tasks": result.get("updateTasks", []),
-                "error": result.get("updateError", ""),
-            }
-            for result in results
-            if result.get("newCount")
-        ]
-        tasks = [task for update in updates for task in update["tasks"]]
-        statuses: list[str] = []
-        if tasks and self.task_status is not None:
+        try:
+            saved = json.loads(self.database.get_setting(self._daily_key, "{}"))
+        except ValueError:
+            saved = {}
+        last_day = saved.get("date") if isinstance(saved, dict) else None
+        if last_day == date.today().isoformat():
             with self._lock:
-                self._startup_status["state"] = "updating"
-            deadline = time.monotonic() + self.update_wait_seconds
-            while not self._closing.is_set():
-                statuses = []
-                for task in tasks:
-                    try:
-                        statuses.append(self.task_status(task))
-                    except Exception:
-                        statuses.append("failed")
-                if all(status not in {"queued", "running"} for status in statuses):
-                    break
-                if time.monotonic() >= deadline or self._closing.wait(min(0.5, max(0.0, deadline - time.monotonic()))):
-                    break
-        completed_count = sum(status == "completed" for status in statuses)
-        failed_count = sum(status not in {"completed", "queued", "running"} for status in statuses)
-        pending_count = sum(status in {"queued", "running"} for status in statuses)
-        self._poll_task_results()
-        with self._lock:
-            self._startup_status.update({
-                "state": "complete",
-                "completedAt": now_iso(),
-                "checkedCount": len(results),
-                "failedCount": max(0, eligible_count - len(results)),
-                "updateCompletedCount": completed_count,
-                "updatePendingCount": pending_count,
-                "updateFailedCount": failed_count + sum(max(0, update["newCount"] - len(update["tasks"])) for update in updates if update["error"]),
-                "updates": updates,
-            })
-        while not self._closing.wait(self.poll_seconds):
-            self.check_due()
+                self._startup_status.update(saved, state="complete")
+        while not self._closing.is_set():
+            today = date.today().isoformat()
+            try:
+                if today != last_day:
+                    self._daily_refresh(today)
+                    last_day = today
+                else:
+                    self.check_due()
+                    self._save_daily(today)
+            except Exception:
+                with self._lock:
+                    self._startup_status.update(state="complete", completedAt=now_iso())
+                    self._startup_status["failedCount"] += 1
+            if self._closing.wait(self.poll_seconds):
+                return

@@ -18,6 +18,7 @@ from typing import Any
 
 import uvicorn
 
+from .splash import animate
 from .main import PUBLIC_ROOT, create_app, default_data_root
 
 
@@ -109,6 +110,22 @@ def _configure_native_window() -> None:
         raise ctypes.WinError()
 
 
+def _center_launch_window() -> None:
+    # The splash uses the full primary screen. Keep the same center even when
+    # the taskbar occupies only one edge, leaving controls within reach.
+    user32 = _desktop_window_api()
+    handle = DesktopApi._find_window_handle()
+    _, _, width, height = DesktopApi._current_bounds(handle)
+    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    work = _Rect(0, 0, sw, sh)
+    user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+    width = min(width, sw - 2 * max(work.left, sw - work.right))
+    height = min(height, sh - 2 * max(work.top, sh - work.bottom))
+    if not user32.SetWindowPos(handle, None, (sw - width) // 2, (sh - height) // 2,
+                              width, height, 0x0004 | 0x0010):
+        raise ctypes.WinError()
+
+
 def _ensure_output_streams() -> None:
     """Give console-oriented dependencies a harmless stream in windowed builds."""
     for name in ("stdout", "stderr"):
@@ -161,6 +178,10 @@ class DesktopApi:
         self._animation_lock = threading.Lock()
         self._resize_state: tuple[str, float, float, float, tuple[int, int, int, int]] | None = None
         self._window: Any | None = None
+        self._ready = threading.Event()
+
+    def launch_ready(self) -> None:
+        self._ready.set()
 
     @staticmethod
     def _find_window_handle() -> int:
@@ -429,6 +450,9 @@ def _write_crash_log(exc: BaseException) -> Path:
 def run_desktop() -> int:
     if os.name != "nt":
         raise RuntimeError("JmShelf 桌面应用仅支持 Windows")
+    # WinForms calls this when WebView starts. Use the same physical pixels
+    # before the splash takes its first measurement on scaled displays.
+    ctypes.windll.user32.SetProcessDPIAware()
     _ensure_output_streams()
     instance = SingleInstance()
     if not instance.acquire():
@@ -439,9 +463,14 @@ def run_desktop() -> int:
         # activate, so recover by starting a fresh UI instead of silently
         # exiting forever.
 
+    deadline = time.monotonic() + 3
+    stop_splash = threading.Event()
+    splash = threading.Thread(target=animate, args=(PUBLIC_ROOT / "ukp.png", stop_splash, deadline),
+                              name="jmshelf-splash", daemon=True)
     server: uvicorn.Server | None = None
     server_thread: threading.Thread | None = None
     try:
+        splash.start()
         os.environ["JMSHELF_DESKTOP"] = "1"
         _migrate_development_data()
         port = _free_port()
@@ -463,9 +492,11 @@ def run_desktop() -> int:
         import webview
 
         api = DesktopApi()
+        deadline_ms = int((time.time() + deadline - time.monotonic()) * 1000)
         window = webview.create_window(
             APP_TITLE,
-            f"http://127.0.0.1:{port}/?desktop=1",
+            f"http://127.0.0.1:{port}/?desktop=1&deadline={deadline_ms}",
+            hidden=True,
             js_api=api,
             width=1360,
             height=860,
@@ -480,15 +511,24 @@ def run_desktop() -> int:
             draggable=True,
         )
         api._window = window
-        def on_window_shown() -> None:
-            _configure_native_window()
+
+        def reveal_window() -> None:
+            # Wait for the hidden native handle within the same preload budget.
+            window.events.shown.wait(max(0, deadline - time.monotonic()))
+            api._ready.wait(max(0, deadline - time.monotonic()))
+            try:
+                _configure_native_window()
+                _center_launch_window()
+            finally:
+                stop_splash.set()
+                window.show()
             _write_update_health_marker()
 
-        window.events.shown += on_window_shown
         storage_path = default_data_root().parent / "webview"
         storage_path.mkdir(parents=True, exist_ok=True)
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         webview.start(
+            func=reveal_window,
             gui="edgechromium",
             debug=False,
             private_mode=False,
@@ -496,6 +536,7 @@ def run_desktop() -> int:
         )
         return 0
     finally:
+        stop_splash.set()
         if server:
             server.should_exit = True
         if server_thread:

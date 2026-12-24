@@ -198,3 +198,35 @@ def test_image_progress_throttles_queue_state_file_rewrites(
         assert writes <= 4
     finally:
         downloads.close()
+
+
+def test_dismiss_finished_tasks_preserves_active_task_and_downloaded_files(tmp_path: Path) -> None:
+    blocked = threading.Event()
+    state_path = tmp_path / "queue.json"
+    downloaded = tmp_path / "downloaded.txt"
+
+    def handler(source_id, _output_path, _progress):
+        if source_id == "1019294":
+            downloaded.write_text("saved", encoding="utf-8")
+        else:
+            assert blocked.wait(timeout=3)
+        return {"items": []}
+
+    downloads = DownloadQueue(handler, workers=1, state_path=state_path)
+    try:
+        first, _ = downloads.enqueue("1019294", tmp_path / "first")
+        second, _ = downloads.enqueue("1096733", tmp_path / "second")
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            states = {item["id"]: item["status"] for item in downloads.snapshot()["items"]}
+            if states[first["id"]] == "completed":
+                break
+            time.sleep(0.01)
+
+        assert downloads.dismiss_finished([first["id"], second["id"], first["id"]]) == [first["id"]]
+        assert [item["id"] for item in downloads.snapshot()["items"]] == [second["id"]]
+        assert [item["id"] for item in json.loads(state_path.read_text(encoding="utf-8"))["items"]] == [second["id"]]
+        assert downloaded.read_text(encoding="utf-8") == "saved"
+    finally:
+        blocked.set()
+        downloads.close()

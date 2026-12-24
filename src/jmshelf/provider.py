@@ -365,6 +365,7 @@ class JmcomicProvider:
         self._preferences_store_path = data_root / "jmonline-preferences.json"
         self._recommendation_snapshot = self._read_json_file(self._recommendation_store_path)
         self._home_snapshot = self._read_json_file(self._home_store_path)
+        self._home_partial: dict[str, dict[str, Any]] = {}
         self._preferences = self._read_json_file(self._preferences_store_path) or {}
         self._recommendation_refreshing = False
         self._home_refreshing = False
@@ -1043,6 +1044,12 @@ class JmcomicProvider:
             or info.get("date")
         )
         updated = self._search_date(info.get("update_date") or info.get("updated_at") or info.get("update_at"))
+        favorites = None
+        for key in ("favoriteCount", "favorite_count", "total_favorites", "favorites_count"):
+            count = str(info.get(key, "")).replace(",", "").strip()
+            if count.isascii() and count.isdigit() and len(count) <= 16:
+                favorites = int(count)
+                break
         return {
             "albumId": album_id,
             "title": str(info.get("name") or info.get("title") or f"JM{album_id}").strip(),
@@ -1053,6 +1060,7 @@ class JmcomicProvider:
             "description": str(info.get("description") or "").strip(),
             "publishedAt": published,
             "updatedAtSource": updated,
+            **({"favoriteCount": favorites} if favorites is not None else {}),
             "coverUrl": f"/media/source-thumbnail/{album_id}",
             "directCoverUrl": f"https://cdn-msp.jmapiproxy1.cc/media/albums/{album_id}_3x4.jpg",
             "category": str(
@@ -1739,6 +1747,8 @@ class JmcomicProvider:
                 except Exception:
                     continue
                 sections[section["key"]] = section
+                with self._background_lock:
+                    self._home_partial = {key: sections[key] for key, *_rest in specs if key in sections}
         return {
             "schemaVersion": 2,
             "updatedAt": datetime.now(UTC).isoformat(),
@@ -1779,6 +1789,7 @@ class JmcomicProvider:
                 pass
             finally:
                 with self._background_lock:
+                    self._home_partial = {}
                     self._home_retry_at = 0.0 if succeeded else time.monotonic() + 60
                     self._home_refreshing = False
 
@@ -1791,6 +1802,14 @@ class JmcomicProvider:
         refresh = self.schedule_home_refresh()
         with self._background_lock:
             snapshot = deepcopy(self._home_snapshot)
+            partial = deepcopy(self._home_partial)
+        if partial:
+            existing = {section["key"]: section for section in (snapshot or {}).get("sections", [])}
+            existing.update(partial)
+            snapshot = {
+                **(snapshot or {}),
+                "sections": [existing[key] for key in ("latest", "day", "week", "month") if key in existing],
+            }
         if not snapshot:
             return {
                 "updatedAt": None,

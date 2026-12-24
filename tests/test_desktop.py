@@ -90,3 +90,24 @@ def test_development_data_migration_leaves_existing_target_untouched_on_copy_fai
     assert target.joinpath("keep.txt").read_text(encoding="utf-8") == "keep"
     assert not target.joinpath("library.sqlite3").exists()
     assert not list(target.parent.glob(".data.migration-*"))
+
+
+def test_window_center_preserves_splash_position_above_taskbar(monkeypatch) -> None:
+    positions = []
+
+    class Screen:
+        def GetSystemMetrics(self, index):
+            return (1920, 1080)[index]
+
+        def SystemParametersInfoW(self, action, param, work, flags):
+            work._obj.bottom = 1032
+
+        def SetWindowPos(self, handle, after, x, y, width, height, flags):
+            positions.append((x, y, width, height))
+            return True
+
+    monkeypatch.setattr(desktop, "_desktop_window_api", Screen)
+    monkeypatch.setattr(DesktopApi, "_find_window_handle", lambda: 1)
+    monkeypatch.setattr(DesktopApi, "_current_bounds", lambda handle: (30, 60, 1360, 860))
+    desktop._center_launch_window()
+    assert positions == [(280, 110, 1360, 860)]

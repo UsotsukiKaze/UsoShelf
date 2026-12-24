@@ -20,9 +20,30 @@ const series = {
   updateAvailableCount: 0, updateItems: [], lastCheckedAt: null, updateError: null,
 };
 let refreshCount = 0;
+let failedDownloads = false;
+let slowLaunch = true;
+let picks = 0;
+let snapshot = {
+  state: 'updating', updatePendingCount: 1,
+  updates: [{
+    seriesId: series.id, newCount: 2, items: [{ title: '第 122 话 · 云层之上' }],
+    tasks: [{ status: 'completed', progress: 100 }, { status: 'running', progress: 42 }],
+  }],
+};
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const json = (data) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); };
+  if (url.pathname === '/api/library-series/startup-check') return json(snapshot);
+  if (url.pathname === '/api/app/update/check' && slowLaunch) {
+    setTimeout(() => json({ available: false }), 4800);
+    return;
+  }
+  if (url.pathname === '/api/online/categories') { picks++; return json({ items: [] }); }
+  if (url.pathname === '/api/settings' && req.method === 'PATCH') {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    return json(JSON.parse(data));
+  }
   if (url.pathname === '/api/comics') return json(members);
   if (/^\/api\/comics\/[^/]+\/pages$/.test(url.pathname)) return json([0, 1, 2].map(index => ({ index, name: `${index}.svg` })));
   if (url.pathname === '/api/library-series') return json([series]);
@@ -33,7 +54,13 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/collections') return json([]);
   if (url.pathname === '/api/provider/status') return json({ available: true, authenticated: false, version: 'test' });
-  if (url.pathname === '/api/downloads') return json({ items: [] });
+  if (url.pathname === '/api/downloads') {
+    const items = failedDownloads ? Array.from({ length: 14 }, (_, index) => ({
+      id: `failed-${index}`, title: '用于测试下载队列截断效果的长标题'.repeat(8),
+      status: 'failed', progress: 0, error: '应用退出前任务尚未开始，请重试',
+    })) : [];
+    return json({ items });
+  }
   if (url.pathname.startsWith('/api/')) return json({ ok: true });
   if (url.pathname.startsWith('/media/')) {
     res.setHeader('Content-Type', 'image/svg+xml');
@@ -68,12 +95,80 @@ async function assertUsable(page, selectors) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const controls = ['#series-refresh', '#series-continue-reading', '#series-dialog [data-action="dissolve-series"]', '#series-dialog .modal-close', '#series-dialog .modal-footer [data-close-modal]'];
+    series.displayName = '风向日记';
+    const start = Date.now();
+    await page.goto(origin);
+    await page.waitForTimeout(320);
+    assert.ok(await page.isVisible('#launch-screen'));
+    const preview = process.env.JMSHELF_PREVIEW;
+    if (preview) await page.screenshot({ path: path.join(preview, 'launch.png') });
+    await page.waitForSelector('#launch-screen', { state: 'detached', timeout: 3500 });
+    assert.ok(Date.now() - start < 4200);
+    assert.equal(await page.locator('.update-track progress').evaluate(el => el.value), 71);
+    assert.equal(picks, 0);
+    slowLaunch = false;
+    await page.goto(origin + '/?desktop=1');
+    await page.waitForSelector('#launch-screen', { state: 'detached', timeout: 4000 });
+    const actions = ['#quick-add-ball', '#theme-toggle', '#open-settings',
+      '#window-minimize', '#window-maximize', '#window-close'];
+    for (const width of [920, 1360]) {
+      await page.setViewportSize({ width, height: 740 });
+      await assertUsable(page, actions);
+      const boxes = await Promise.all(actions.map(selector => page.locator(selector).boundingBox()));
+      for (let i = 1; i < boxes.length; i++) {
+        assert.ok(boxes[i].x >= boxes[i-1].x + boxes[i-1].width);
+      }
+      const close = boxes.at(-1);
+      assert.ok(width - close.x - close.width <= 24, 'window controls must stay on the right');
+    }
+    console.log('PASS desktop toolbar alignment and controls');
+    if (preview) await page.screenshot({ path: path.join(preview, 'updates.png') });
+    snapshot.updates[0].tasks[1].status = 'completed';
+    snapshot.updatePendingCount = 0;
+    snapshot.state = 'complete';
+    await page.locator('.update-track progress').waitFor({ state: 'hidden', timeout: 3400 });
+    await page.locator('.update-info button').click();
+    await page.locator('#series-dialog').waitFor({ timeout: 2500 });
+    snapshot = { state: 'complete', updates: [] };
+    await page.goto(origin);
+    await page.waitForSelector('#launch-screen', { state: 'detached', timeout: 2000 });
+    assert.ok(picks > 0);
+    assert.equal(await page.locator('#resume-section').count(), 0);
+    console.log('PASS launch deadline, live progress, chapter navigation and recommendation fallback');
+    await page.locator('#open-settings').click();
+    const rating = page.locator('#settings-form #sanity-mode');
+    await rating.click();
+    await page.waitForSelector('#sanity-mode[aria-checked=true]', { timeout: 1500 });
+    if (preview) await page.screenshot({ path: path.join(preview, 'settings.png') });
+    await rating.click();
+    await page.waitForSelector('#sanity-mode[aria-checked=false]', { timeout: 1500 });
+    console.log('PASS non-H settings switch');
+    failedDownloads = true;
+    await page.setViewportSize({ width: 920, height: 620 });
+    await page.goto(origin);
+    await page.evaluate(() => document.documentElement.dataset.theme = 'light');
+    await page.locator('.nav-item[data-collection=""]').click();
+    await page.locator('#queue-toggle').click();
+    await page.waitForTimeout(350);
+    const queue = await page.locator('#download-queue-list').evaluate(list => {
+      const r = list.getBoundingClientRect();
+      const overlaid = [0.15, 0.4, 0.75, 0.92].every(row =>
+        list.contains(document.elementFromPoint(r.x + r.width * 0.75, r.y + r.height * row)));
+      const last = list.querySelector('.download-dismiss').getBoundingClientRect();
+      return { overlaid, fits: list.scrollWidth === list.clientWidth && last.right <= r.right,
+        scrollable: list.scrollHeight > list.clientHeight };
+    });
+    assert.deepEqual(queue, { overlaid: true, fits: true, scrollable: true });
+    await assertUsable(page, ['.download-queue-item:first-child .download-dismiss']);
+    console.log('PASS light theme download queue layering and vertical scrolling');
+    failedDownloads = false;
+    const controls = ['#series-refresh', '#series-continue-reading', '#series-dialog .series-more summary', '#series-dialog .modal-close'];
     for (const viewport of [{ width: 1360, height: 860 }, { width: 920, height: 620 }, { width: 768, height: 540 }, { width: 640, height: 480 }]) {
       await page.setViewportSize(viewport);
       series.displayName = '长篇标题测试：'.repeat(18);
       series.updateError = '网络暂时不可用，请稍后重试。'.repeat(40);
       await page.goto(origin);
+      await page.locator('.nav-item[data-collection=""]').click();
       await page.locator('.series-card').click();
       await page.waitForTimeout(800);
       const scroll = page.locator('#series-chapter-scroll');
@@ -99,7 +194,7 @@ async function assertUsable(page, selectors) {
       await page.locator('.series-card').click();
       assert.equal(await scroll.evaluate(el => el.scrollTop), 0, 'Reopening starts at the first chapter');
       await page.waitForTimeout(450);
-      await page.locator('#series-dialog .modal-footer [data-close-modal]').click();
+      await page.locator('#series-dialog .modal-close').click();
       await page.locator('#series-dialog').waitFor({ state: 'hidden' });
       console.log(`PASS ${viewport.width}x${viewport.height}: 120 chapters, fixed controls, refresh position, details, close`);
     }
@@ -110,6 +205,7 @@ async function assertUsable(page, selectors) {
     series.updateError = null;
     await page.setViewportSize({ width: 1360, height: 860 });
     await page.goto(origin);
+    await page.locator('.nav-item[data-collection=""]').click();
     await page.locator('.series-card').click();
     await page.waitForTimeout(600);
     await assertUsable(page, controls);

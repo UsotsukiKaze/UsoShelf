@@ -180,6 +180,8 @@ def test_startup_auto_updates_before_announcing_new_chapters() -> None:
     while checker.startup_snapshot()["state"] != "updating" and time.monotonic() < deadline:
         time.sleep(0.01)
     assert checker.startup_snapshot()["state"] == "updating"
+    assert checker.startup_snapshot()["updates"][0]["newCount"] == 2
+    assert checker.startup_snapshot()["updatePendingCount"] == 2
     assert queued == ["1096733", "1200000"]
     statuses.update({"job-1": "completed", "job-2": "failed"})
     while checker.startup_snapshot()["state"] != "complete" and time.monotonic() < deadline:
@@ -191,4 +193,33 @@ def test_startup_auto_updates_before_announcing_new_chapters() -> None:
     assert snapshot["updates"][0]["tasks"] == [{"id": "job-1"}, {"id": "job-2"}]
     checker.close()
     assert database.get_library_series(series["id"])["memberIds"] == [first["id"]]
+    database.close()
+
+
+def test_daily_refresh_updates_single_album_once_and_preserves_reader_data() -> None:
+    database = LibraryDatabase()
+    book = database.upsert_comic({"sourceId": "123456", "title": "旧标题", "nickname": "别名",
+                                  "progressPage": 2, "pageCount": 5})
+    calls = []
+
+    class Provider:
+        def inspect_series(self, source, *, fresh, background):
+            calls.append((source, fresh, background))
+            database.upsert_online_metadata({"albumId": source, "title": "新标题", "tags": ["非H"]})
+            return {"items": []}
+
+    for _ in range(2):
+        checker = SeriesUpdateChecker(database, Provider(), initial_delay_seconds=0)
+        checker.start()
+        deadline = time.monotonic() + 2
+        while checker.startup_snapshot()["state"] != "complete" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert checker.close()
+        assert checker.startup_snapshot()["state"] == "complete"
+    assert calls == [("123456", True, True)]
+    updated = database.get_comic(book["id"])
+    assert updated["title"] == "新标题"
+    assert updated["tags"] == ["非H"]
+    assert updated["nickname"] == "别名"
+    assert updated["progressPage"] == 2
     database.close()

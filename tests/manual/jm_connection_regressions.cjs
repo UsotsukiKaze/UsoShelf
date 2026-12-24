@@ -49,14 +49,14 @@ const extract = (first, next) => source.slice(source.indexOf(first), source.inde
     onlineItems() { throw new Error('Cancelled response must not mutate current cards'); },
   };
   vm.createContext(stale);
-  vm.runInContext(extract('async function hydrateOnlineMetadataOne(', 'function pumpOnlineMetadataQueue('), stale);
-  const request = stale.hydrateOnlineMetadataOne('701', true);
+  vm.runInContext(extract('async function hydrateOnlineMetadataBatch(', 'function pumpOnlineMetadataQueue('), stale);
+  const request = stale.hydrateOnlineMetadataBatch(['701'], true);
   stale.state.online.metadataRevision++;
   complete({ items: [{ albumId: '701', detailsComplete: true, tags: ['old'] }] });
   await request;
   assert.equal(stale.state.online.metadataControllers.size, 0);
 
-  vm.runInContext(extract('function needsOnlineMetadata(', 'async function hydrateOnlineMetadataOne('), stale);
+  vm.runInContext(extract('function needsOnlineMetadata(', 'async function hydrateOnlineMetadataBatch('), stale);
   const failed = { sourceId: '701', metadataFailed: true, metadataRetries: 3, metadataFailedAt: Date.now() };
   assert.equal(stale.needsOnlineMetadata(failed), false);
   failed.metadataFailedAt -= 121000;

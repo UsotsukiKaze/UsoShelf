@@ -144,6 +144,13 @@ class DownloadQueue:
             self._pending.unfinished_tasks += 1
             self._pending.not_empty.notify()
 
+    def task_progress(self, task_id: str) -> tuple[str, int] | None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task:
+                return task["status"], int(task.get("progress") or 0)
+            return None
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             with self._pending.mutex:
@@ -170,6 +177,19 @@ class DownloadQueue:
                 "activeCount": sum(task["status"] in self.ACTIVE_STATUSES for task in self._tasks.values()),
                 "queuedCount": len(queued_ids),
             }
+
+    def dismiss_finished(self, task_ids: list[str]) -> list[str]:
+        dismissed = []
+        with self._lock:
+            for task_id in task_ids:
+                task = self._tasks.get(task_id)
+                if task and task["status"] in {"completed", "failed"}:
+                    self._order.remove(task_id)
+                    del self._tasks[task_id]
+                    dismissed.append(task_id)
+            if dismissed:
+                self._persist_locked()
+        return dismissed
 
     def prioritize(self, task_id: str, *, reader: bool = True) -> bool:
         """Move a queued task to the front without duplicating queue work."""

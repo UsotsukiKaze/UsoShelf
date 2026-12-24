@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import mimetypes
 import os
 import shutil
@@ -328,7 +329,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
 
     downloads = DownloadQueue(run_queued_download, state_path=resolved_data / "download-queue.json")
     caches = DownloadQueue(run_queued_cache, state_path=resolved_data / "cache-queue.json", reserve_reader=True)
-    series_updates = SeriesUpdateChecker(database, provider)
+    series_updates = SeriesUpdateChecker(database, provider, initial_delay_seconds=0.25)
 
     def streaming_page_limit(comic: dict[str, Any]) -> int | None:
         if comic.get("storageKind") in {"local", "download"}:
@@ -435,11 +436,15 @@ def create_app(data_root: Path | None = None) -> FastAPI:
     def series_update_task_status(task_ref: dict[str, Any]) -> str:
         queue = caches if task_ref.get("queueKind") == "cache" else downloads
         task_id = str(task_ref.get("id") or "")
-        task = next((item for item in queue.snapshot()["items"] if item["id"] == task_id), None)
+        task = queue.task_progress(task_id)
         if task:
-            return str(task["status"])
+            task_ref["progress"] = task[1]
+            task_ref["status"] = task[0]
+            return task[0]
         comic = database.get_comic_by_source(str(task_ref.get("sourceId") or ""))
-        return "completed" if comic and comic.get("rootPath") else "failed"
+        status = "completed" if comic and comic.get("rootPath") else "failed"
+        task_ref.update(status=status, progress=100 if status == "completed" else 0)
+        return status
 
     series_updates.enqueue_updates = automatic_series_updates
     series_updates.task_status = series_update_task_status
@@ -474,7 +479,18 @@ def create_app(data_root: Path | None = None) -> FastAPI:
                 "cleanupPending": [],
             }
 
-    def delete_comics_with_storage(comics: list[dict[str, Any]]) -> dict[str, Any]:
+    def clean_deleted_storage(paths: list[Path]) -> None:
+        for path in paths:
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                logging.getLogger(__name__).exception("Failed to clean staged comic directory %s", path)
+
+    def delete_comics_with_storage(
+        comics: list[dict[str, Any]], background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
         with storage_mutation_lock:
             selected_ids = {str(comic["id"]) for comic in comics}
             assert_comics_idle(comics, "删除")
@@ -553,18 +569,15 @@ def create_app(data_root: Path | None = None) -> FastAPI:
                         quarantine.replace(original)
                 raise
 
-            cleanup_errors: list[str] = []
-            for _original, quarantine in staged:
-                try:
-                    shutil.rmtree(quarantine)
-                except OSError as exc:
-                    cleanup_errors.append(f"{quarantine}: {exc}")
             invalidate_comic_pages(selected_ids)
+            cleanup_paths = [quarantine for _, quarantine in staged]
+            if cleanup_paths:
+                background_tasks.add_task(clean_deleted_storage, cleanup_paths)
             return {
                 "ok": True,
                 "deletedCount": deleted_count,
                 "deletedPaths": [str(root) for root in roots_to_delete],
-                "cleanupPending": cleanup_errors,
+                "cleanupPending": [str(path) for path in cleanup_paths],
             }
 
     def enqueue_comic_caches(
@@ -1143,6 +1156,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         category: str = "all",
         dateFrom: str = "",
         dateTo: str = "",
+        background: bool = False,
         requestToken: str = Query(default="", max_length=96),
     ):
         result = await run_online_query(
@@ -1152,6 +1166,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             mode=mode,
             order=sort,
             time_range=timeRange,
+            background=background,
             category=category,
             date_from=dateFrom,
             date_to=dateTo,
@@ -1210,6 +1225,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         category: str = "all",
         sort: str = "latest",
         timeRange: str = "all",
+        background: bool = False,
         requestToken: str = Query(default="", max_length=96),
     ):
         result = await run_online_query(
@@ -1218,6 +1234,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             category=category,
             order=sort,
             time_range=timeRange,
+            background=background,
         )
         result["items"] = await asyncio.to_thread(annotate_online_items, result["items"])
         return result
@@ -1319,7 +1336,14 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             session = dict(stored or {})
         if not session:
             raise ValueError("预览任务不存在")
-        pages = preview_session_pages(session)
+        # The worker validates pageFiles when publishing the ordered paths.
+        page_files = session.get("pageFiles")
+        if page_files:
+            pages = [{"index": index, "name": Path(relative).name} for index, relative in enumerate(page_files)]
+        elif session.get("rootPath"):
+            pages = preview_session_pages(session)
+        else:
+            pages = []
         if session.get("status") == "loading":
             available = min(len(pages), max(0, int(session.get("availablePages") or 0)))
             # Publish streaming previews in stable four-page groups. The last
@@ -1621,6 +1645,23 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             raise ValueError("无效车牌")
         return online_preview_payload(source_id)
 
+    @app.get("/api/online/cache")
+    def online_cache_usage():
+        media_bytes = 0
+        for root in (preview_root, resolved_data / "covers" / "thumbnails"):
+            if not root.is_dir() or not path_is_inside(resolved_data, root):
+                continue
+            for folder, directories, filenames in os.walk(root, followlinks=False):
+                directories[:] = [name for name in directories if path_is_inside(root, Path(folder) / name)]
+                for name in filenames:
+                    path = Path(folder) / name
+                    try:
+                        if path_is_inside(root, path) and is_image(path):
+                            media_bytes += path.stat().st_size
+                    except OSError:
+                        continue
+        return {"mediaBytes": media_bytes}
+
     @app.delete("/api/online/cache")
     def clear_online_cache():
         """Clear disposable online metadata, thumbnails and idle previews only."""
@@ -1706,12 +1747,13 @@ def create_app(data_root: Path | None = None) -> FastAPI:
     @app.delete("/api/comics/{comic_id}")
     def delete_comic(
         comic_id: str,
+        background_tasks: BackgroundTasks,
         delete_files: bool = Query(False, alias="deleteFiles"),
     ):
         comic = database.get_comic(comic_id)
         if not comic:
             raise _error(404, "未找到本子")
-        return delete_comics_with_storage([comic]) if delete_files else remove_comics_from_shelf([comic])
+        return delete_comics_with_storage([comic], background_tasks) if delete_files else remove_comics_from_shelf([comic])
 
     @app.put("/api/comics/{comic_id}/collections")
     def set_comic_collections(comic_id: str, payload: dict[str, Any] = Body(default_factory=dict)):
@@ -1800,13 +1842,14 @@ def create_app(data_root: Path | None = None) -> FastAPI:
     @app.delete("/api/library-series/{series_id}")
     def delete_library_series(
         series_id: str,
+        background_tasks: BackgroundTasks,
         delete_comics: bool = Query(False, alias="deleteComics"),
     ):
         series = database.get_library_series(series_id)
         if not series:
             raise _error(404, "未找到系列")
         if delete_comics:
-            return {**delete_comics_with_storage(series["members"]), "seriesDeleted": True}
+            return {**delete_comics_with_storage(series["members"], background_tasks), "seriesDeleted": True}
         if not database.delete_library_series(series_id):
             raise _error(404, "未找到系列")
         return {"ok": True, "deletedCount": 0, "deletedPaths": [], "seriesDeleted": True}
@@ -1932,6 +1975,10 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         task, created = downloads.enqueue(source_id, output_base, str(payload.get("title") or ""))
         return {"task": task, "created": created}
 
+    @app.post("/api/downloads/dismiss")
+    def dismiss_downloads(task_ids: list[str] = Body(...)):
+        return {"dismissed": downloads.dismiss_finished(task_ids)}
+
     @app.post("/api/downloads/{task_id}/retry", status_code=202)
     def retry_download(task_id: str):
         task, created = downloads.retry(task_id)
@@ -1945,12 +1992,22 @@ def create_app(data_root: Path | None = None) -> FastAPI:
     def save_ui_preferences(payload: dict[str, Any] = Body(default_factory=dict)):
         return ui_preferences.update(payload.get("values", {}))
 
+    @app.put("/api/content-rating")
+    def set_content_rating(payload: dict[str, Any] = Body(...)):
+        key = str(payload.get("key") or "")
+        rating = str(payload.get("rating") or "")
+        if not key.startswith(("local:", "jm:")) or len(key) > 128 or rating not in {"auto", "safe", "adult"}:
+            raise ValueError("无效的作品分类")
+        database.set_setting(f"rating.{key}", rating)
+        return {"key": key, "rating": rating}
+
     @app.get("/api/settings")
     def get_settings():
         return {
             "proxy": database.get_setting("provider.proxy", ""),
             "downloadPath": database.get_setting("download.defaultPath", ""),
-            "sanityMode": database.get_setting("privacy.sanityMode", "0") == "1",
+            "contentRatings": database.content_ratings(),
+            "sanityMode": database.get_setting("privacy.nonHOnly", "0") == "1",
         }
 
     @app.patch("/api/settings")
@@ -1963,8 +2020,9 @@ def create_app(data_root: Path | None = None) -> FastAPI:
                 raise ValueError("默认下载地址必须是文件夹")
             database.set_setting("download.defaultPath", download_path)
         if "sanityMode" in payload:
-            database.set_setting("privacy.sanityMode", "1" if bool(payload["sanityMode"]) else "0")
-        provider.invalidate_cache()
+            database.set_setting("privacy.nonHOnly", "1" if bool(payload["sanityMode"]) else "0")
+        if "proxy" in payload:
+            provider.invalidate_cache()
         return {"ok": True, **get_settings()}
 
     @app.get("/api/app/update")
@@ -2073,14 +2131,18 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             if stored:
                 stored["lastAccessMonotonic"] = time.monotonic()
             session = dict(stored or {})
-        pages = preview_session_pages(session)
-        if session.get("status") == "loading":
-            pages = pages[:max(0, int(session.get("availablePages") or 0))]
-        if not session or page_index < 0 or page_index >= len(pages):
+        if not session.get("rootPath") or page_index < 0:
+            raise _error(404, "预览页面不存在")
+        if session.get("status") == "loading" and page_index >= int(session.get("availablePages") or 0):
+            raise _error(404, "预览页面不存在")
+        page_files = session.get("pageFiles") or [
+            page["relativePath"] for page in preview_session_pages(session)
+        ]
+        if page_index >= len(page_files):
             raise _error(404, "预览页面不存在")
         root = Path(str(session["rootPath"])).resolve()
-        target = (root / pages[page_index]["relativePath"]).resolve()
-        if not path_is_inside(preview_root, target) or not target.is_file():
+        target = (root / page_files[page_index]).resolve()
+        if not path_is_inside(root, target) or not path_is_inside(preview_root, target) or not target.is_file():
             raise _error(404, "预览页面不存在")
         return FileResponse(target, media_type=mimetypes.guess_type(target.name)[0])
 

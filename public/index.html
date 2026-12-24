@@ -17,25 +17,30 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=20260925-01">
+  <link rel="stylesheet" href="/styles.css?v=20261224-08">
 </head>
 <body>
-  <div class="app-shell">
+  <div id="launch-screen" role="status">
+    <div class="launch-mark"><img src="/ukp.png" alt="JmShelf"></div>
+    <strong>JmShelf</strong>
+    <span id="launch-status">正在打开书架…</span>
+  </div>
+  <div class="app-shell" inert>
     <aside class="sidebar">
       <div class="brand-shell">
-        <div class="brand" data-native-drag-region>
+        <button type="button" class="brand" id="home-link" aria-label="返回主页" title="主页">
           <div class="brand-mark"><img src="/ukp.png" alt=""></div>
-          <div><strong>JmShelf</strong><span>PRIVATE LIBRARY</span></div>
-        </div>
+          <span><strong>JmShelf</strong></span>
+        </button>
         <button type="button" id="app-update-new" class="app-update-new hidden" aria-label="查看可用更新" title="发现新版本">NEW</button>
       </div>
 
       <nav aria-label="主导航">
         <button class="nav-item is-active" data-collection="">
-          <span class="nav-icon icon icon-grid" aria-hidden="true"></span><span>全部本子</span><small id="all-count">0</small>
+          <span class="nav-icon icon icon-grid" aria-hidden="true"></span><span>我的书架</span><small id="all-count">0</small>
         </button>
         <button class="nav-item jm-online-nav" data-collection="jm-online">
-          <span class="nav-icon icon icon-search" aria-hidden="true"></span><span>JMonline</span><small>LIVE</small>
+          <span class="nav-icon icon icon-book" aria-hidden="true"></span><span>JMonline</span>
         </button>
         <button class="nav-item jm-favorites-nav" data-collection="jm-favorites">
           <span class="nav-icon icon icon-heart" aria-hidden="true"></span><span>JM 收藏</span><small id="jm-favorites-count">—</small>
@@ -51,8 +56,8 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-tools" role="group" aria-label="账号">
         <button class="sidebar-tool provider-login-card" id="open-account" type="button">
-          <span class="status-dot" id="provider-dot"></span>
-          <span><strong>JM 登录</strong><small id="provider-label">连接中…</small></span>
+          <span class="account-avatar"><span class="icon icon-user" aria-hidden="true"></span><span class="status-dot" id="provider-dot"></span></span>
+          <span><strong id="provider-name">JM 登录</strong><small id="provider-label">连接中…</small></span>
         </button>
       </div>
     </aside>
@@ -61,9 +66,19 @@
       <header class="topbar" data-native-drag-region>
         <label class="search-box">
           <span class="icon icon-search" aria-hidden="true"></span>
-          <input id="search-input" type="search" placeholder="搜索昵称、标题、作者、标签或车牌…" autocomplete="off">
+          <input id="search-input" type="search" aria-label="搜索书架" placeholder="搜索书名、作者、标签或车牌…" autocomplete="off">
           <kbd>Ctrl K</kbd>
         </label>
+        <button id="online-submit" type="submit" form="online-search-form" class="button primary hidden">搜索</button>
+        <button id="quick-add-ball" class="button primary quick-add-ball" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="打开添加菜单" title="快捷添加"><span class="icon icon-plus" aria-hidden="true"></span></button>
+        <div id="download-queue-anchor" class="download-queue-anchor hidden">
+          <button type="button" id="queue-toggle" class="icon-button" aria-label="下载队列" aria-controls="download-queue-panel" aria-expanded="false" title="下载队列"><span class="icon icon-download" aria-hidden="true"></span></button>
+          <section id="download-queue-panel" class="download-queue-panel" aria-label="下载队列" aria-live="polite">
+            <header><span>下载队列</span><small id="download-queue-summary">暂无任务</small></header>
+            <div id="download-queue-list" class="download-queue-list"></div>
+          </section>
+          <span id="download-queue-badge" class="download-queue-badge hidden" aria-hidden="true">0</span>
+        </div>
         <button type="button" id="theme-toggle" class="icon-button theme-toggle" aria-label="切换到亮色主题" title="切换到亮色主题">
           <span class="theme-toggle-glyph" aria-hidden="true">
             <svg class="theme-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6" fill="currentColor"/><path d="M12 1.8v3M12 19.2v3M1.8 12h3M19.2 12h3M4.8 4.8l2.1 2.1M17.1 17.1l2.1 2.1M19.2 4.8l-2.1 2.1M6.9 17.1l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -78,50 +93,65 @@
         </div>
       </header>
 
-      <section id="library-section" class="library-section">
+      <section id="home-section" aria-label="主页">
+        <div class="home-inner">
+          <header class="home-heading"><h1>书架动态</h1><span id="home-period"></span></header>
+          <div id="home-feature"></div>
+          <div id="home-updates" class="hidden" aria-label="最新更新"></div>
+          <header class="home-heading"><h2>最近阅读</h2><button type="button" data-collection="">我的书架 <span aria-hidden="true">↗</span></button></header>
+          <div id="home-recent"></div>
+        </div>
+      </section>
+      <section id="library-section" class="library-section hidden">
         <div class="library-heading">
-          <div><p class="eyebrow">LOCAL ARCHIVE</p><h1 id="view-title">全部本子</h1></div>
-          <div class="library-meta">
-            <span id="result-count">0 本</span>
-            <div id="library-filter" class="library-filter" role="group" aria-label="书架类型筛选">
-              <button type="button" class="library-filter-button filter-all is-active" data-library-filter="all" aria-label="显示全部漫画" title="全部漫画">ALL</button>
-              <button type="button" class="library-filter-button filter-custom" data-library-filter="custom" aria-label="只显示自建系列" title="自建系列"><span class="icon icon-folder" aria-hidden="true"></span></button>
-              <button type="button" class="library-filter-button filter-source" data-library-filter="source" aria-label="只显示禁漫书库" title="禁漫书库"><span class="icon icon-book" aria-hidden="true"></span></button>
-              <button type="button" class="library-filter-button filter-standalone" data-library-filter="standalone" aria-label="只显示单行本" title="单行本"><span class="icon icon-paper" aria-hidden="true"></span></button>
-            </div>
-            <select id="library-sort" aria-label="书架排序">
-              <option value="updated">最新更新</option>
-              <option value="unread">未读优先</option>
-              <option value="most-read">最常阅读</option>
-              <option value="recent-read">最近阅读</option>
-              <option value="added">最近加入</option>
-              <option value="title">标题顺序</option>
-              <option value="pages">页数最多</option>
-              <option value="default">默认顺序</option>
-            </select>
-            <select id="density-select" aria-label="封面密度"><option value="comfortable">舒适</option><option value="compact">紧凑</option></select>
+          <h1 id="view-title">我的书架</h1><span id="result-count">0 本</span>
+        </div>
+        <div class="library-meta">
+          <div id="library-filter" class="library-filter" role="group" aria-label="书架类型筛选">
+            <button type="button" class="library-filter-button filter-all is-active" data-library-filter="all" aria-label="显示全部漫画" title="全部漫画">全部</button>
+            <button type="button" class="library-filter-button filter-custom" data-library-filter="custom" aria-label="只显示自建系列" title="自建系列"><span class="icon icon-folder" aria-hidden="true"></span><span>自建系列</span></button>
+            <button type="button" class="library-filter-button filter-source" data-library-filter="source" aria-label="只显示禁漫书库" title="禁漫书库"><span class="icon icon-book" aria-hidden="true"></span><span>禁漫书库</span></button>
+            <button type="button" class="library-filter-button filter-standalone" data-library-filter="standalone" aria-label="只显示单行本" title="单行本"><span class="icon icon-paper" aria-hidden="true"></span><span>单行本</span></button>
           </div>
+          <select id="library-sort" aria-label="书架排序">
+            <option value="updated">最新更新</option>
+            <option value="unread">未读优先</option>
+            <option value="most-read">最常阅读</option>
+            <option value="recent-read">最近阅读</option>
+            <option value="added">最近加入</option>
+            <option value="title">标题顺序</option>
+            <option value="pages">页数最多</option>
+            <option value="default">默认顺序</option>
+          </select>
+          <select id="density-select" aria-label="封面密度"><option value="comfortable">舒适</option><option value="compact">紧凑</option></select>
         </div>
         <div id="comic-grid" class="comic-grid"></div>
         <button id="jm-favorites-more" type="button" class="button ghost hidden">加载更多收藏</button>
         <div id="empty-state" class="empty-state hidden">
-          <div class="empty-glyph"><img src="/ukp.png" alt=""></div>
+          <div class="empty-glyph"><span class="icon icon-book" aria-hidden="true"></span></div>
           <h2>书架还是空的</h2>
           <p>导入一个本子目录，或输入车牌从信息源建立条目。</p>
-          <button class="button primary" data-action="empty-import"><span class="icon icon-import" aria-hidden="true"></span>选择文件夹</button>
+          <div class="empty-actions" id="empty-actions"></div>
         </div>
       </section>
 
       <section id="online-section" class="online-section hidden" aria-label="JMonline">
+        <nav class="online-nav" aria-label="JMonline 页面">
+          <button type="button" class="button ghost" data-online-view="home" aria-current="page"><span class="icon icon-home" aria-hidden="true"></span>首页</button>
+          <button type="button" class="button ghost" data-online-view="categories"><span class="icon icon-grid" aria-hidden="true"></span>分类</button>
+          <button type="button" class="button ghost" data-online-view="search"><span class="icon icon-search" aria-hidden="true"></span>搜索</button>
+        </nav>
         <section id="online-recommendations" class="online-block online-home-recommendations" data-online-panel="home">
           <div class="online-block-heading">
-            <div><h2>猜你喜欢</h2></div>
+            <div class="recommendation-title"><h2>猜你喜欢</h2><span id="online-recommendation-seed" class="online-seed"></span></div>
             <div class="online-recommendation-controls">
-              <label class="online-recommendation-sort"><span>排序</span><select id="online-recommendation-sort"><option value="diverse">综合推荐</option><option value="match">最佳匹配</option><option value="latest">最新发布</option><option value="pictures">页数最多</option></select></label>
-              <span id="online-recommendation-seed" class="online-seed">正在加载…</span>
+              <label class="online-recommendation-sort"><select id="online-recommendation-sort" aria-label="推荐排序"><option value="diverse">综合推荐</option><option value="match">最佳匹配</option><option value="latest">最新发布</option><option value="pictures">页数最多</option></select></label>
               <button id="online-exclude-tags-toggle" type="button" class="button ghost" aria-expanded="false"><span class="icon icon-tag" aria-hidden="true"></span><span>排除标签</span><b id="online-exclude-tags-count" class="hidden">0</b></button>
               <button id="online-refresh-recommendations" type="button" class="button ghost"><span class="icon icon-refresh" aria-hidden="true"></span>换一批</button>
-              <button id="online-rebuild-recommendations" type="button" class="button ghost">更新推荐</button>
+              <details id="online-recommendation-more" class="online-recommendation-more">
+                <summary class="button ghost" aria-label="更多推荐操作" title="更多推荐操作"><span class="more-dots" aria-hidden="true">•••</span></summary>
+                <button id="online-rebuild-recommendations" type="button" class="button ghost">重新生成推荐</button>
+              </details>
             </div>
           </div>
           <div id="online-exclude-tags-panel" class="online-exclude-tags-panel hidden">
@@ -172,21 +202,14 @@
         </section>
 
         <form id="online-search-form" class="online-search-panel hidden" data-online-panel="search">
-          <div class="online-query-row">
-            <label class="online-query-box">
-              <span class="icon icon-search" aria-hidden="true"></span>
-              <input id="online-query" type="search" placeholder="关键词、作者、标签，或 +必须包含 -排除…" autocomplete="off">
-            </label>
-            <select id="online-mode" aria-label="搜索范围">
+          <div class="online-filter-row">
+            <label><span>范围</span><select id="online-mode" aria-label="搜索范围">
               <option value="site">综合搜索</option>
               <option value="work">作品名</option>
               <option value="author">作者</option>
               <option value="tag">标签</option>
               <option value="actor">角色</option>
-            </select>
-            <button id="online-submit" type="submit" class="button primary"><span class="icon icon-search" aria-hidden="true"></span>搜索</button>
-          </div>
-          <div class="online-filter-row">
+            </select></label>
             <label><span>排序</span><select id="online-sort"><option value="latest">最新发布</option><option value="views">最多观看</option><option value="likes">最多点赞</option><option value="pictures">页数最多</option><option value="rating">评分最高</option><option value="comments">评论最多</option></select></label>
             <label><span>分类</span><select id="online-category"><option value="all">全部分类</option><option value="doujin">同人</option><option value="single">单本</option><option value="short">短篇</option><option value="hanman">韩漫</option><option value="meiman">美漫</option><option value="cosplay">Cosplay</option><option value="3d">3D</option><option value="another">其他</option><option value="english">英文站</option></select></label>
             <label><span>时间</span><select id="online-time"><option value="all">全部时间</option><option value="today">今天</option><option value="week">本周</option><option value="month">本月</option><option value="quarter">近三个月</option><option value="year">近一年</option><option value="custom">自定义</option></select></label>
@@ -216,10 +239,10 @@
 
         <section class="online-block online-results-block hidden" data-online-panel="search categories">
           <div class="online-block-heading">
-            <div><h2 id="online-results-title">开始在线搜索</h2></div>
+            <div><h2 id="online-results-title">搜索结果</h2></div>
             <span id="online-result-meta" class="online-result-meta">输入关键词开始搜索</span>
           </div>
-          <div id="online-status" class="online-status">输入关键词后搜索；点击作品可以查看完整详情。</div>
+          <div id="online-status" class="online-status" role="status"></div>
           <div id="online-grid" class="online-grid"></div>
           <div id="online-empty" class="online-empty hidden"><strong>没有找到符合条件的作品</strong><span>换一个关键词，或放宽分类与时间范围。</span></div>
           <nav id="online-pagination" class="online-pagination hidden" aria-label="搜索结果分页">
@@ -242,60 +265,51 @@
   <span class="window-resize-handle resize-bottom-right" data-native-resize="bottom-right" aria-hidden="true"></span>
 
   <div class="floating-actions">
-    <div id="download-queue-anchor" class="download-queue-anchor">
-      <section id="download-queue-panel" class="download-queue-panel" aria-label="下载队列" aria-live="polite">
-        <header><span>下载队列</span><small id="download-queue-summary">暂无任务</small></header>
-        <div id="download-queue-list" class="download-queue-list"></div>
-      </section>
-      <button id="quick-add-ball" class="floating-ball quick-add-ball" title="添加；悬停查看下载队列" aria-label="打开添加菜单">
-        <span class="icon icon-plus" aria-hidden="true"></span>
-      </button>
-      <span id="download-queue-badge" class="download-queue-badge hidden" aria-hidden="true">0</span>
-    </div>
-    <button id="panic-ball" class="floating-ball panic-ball" title="缩到系统托盘" aria-label="缩到系统托盘">
-      <img src="/ukp.png" alt="JmShelf">
+    <button id="panic-ball" class="floating-ball panic-ball" title="缩到系统托盘 · Ctrl Shift H" aria-label="缩到系统托盘">
+      <img src="/ukp.png" alt="">
     </button>
   </div>
 
   <div id="context-menu" class="context-menu hidden" role="menu" aria-hidden="true"></div>
 
   <div id="detail-scrim" class="scrim hidden"></div>
-  <aside id="detail-drawer" class="detail-drawer" aria-hidden="true">
+  <aside id="detail-drawer" class="detail-drawer" role="dialog" aria-labelledby="detail-display-name" aria-hidden="true" inert>
     <button class="icon-button drawer-close" data-action="close-detail" aria-label="关闭"><span class="icon icon-close" aria-hidden="true"></span></button>
-    <div class="detail-cover" id="detail-cover"><div class="cover-placeholder"><img src="/ukp.png" alt=""></div></div>
-    <form id="detail-form" class="detail-body">
-      <p class="eyebrow" id="detail-source">LOCAL ITEM</p>
-      <h2 id="detail-display-name">未命名</h2>
-      <p class="original-title" id="detail-original-title"></p>
+    <form id="detail-form" class="detail-form">
+      <div class="detail-body">
+      <div class="detail-summary">
+        <div class="detail-cover" id="detail-cover"></div>
+        <div>
+          <p class="eyebrow" id="detail-source"></p>
+          <h2 id="detail-display-name">未命名</h2>
+          <p class="original-title" id="detail-original-title"></p>
+        </div>
+      </div>
       <div class="detail-actions">
         <button type="button" class="button primary" id="detail-read" data-action="read"><span class="icon icon-play" aria-hidden="true"></span>开始阅读</button>
         <button type="button" class="button ghost hidden" id="detail-preview" data-action="preview-online"><span class="icon icon-play" aria-hidden="true"></span>在线预览</button>
         <button type="button" class="button ghost hidden" id="detail-online-chapters" data-action="select-online-chapter"><span class="icon icon-list" aria-hidden="true"></span>选择章节</button>
-        <button type="button" class="button primary hidden" id="detail-online-latest" data-action="preview-online-latest"><span class="icon icon-play" aria-hidden="true"></span>看最新一话</button>
-        <button type="button" class="button ghost" id="detail-rematch" data-action="rematch"><span class="icon icon-refresh" aria-hidden="true"></span>更新信息</button>
+        <button type="button" class="button ghost hidden" id="detail-online-latest" data-action="preview-online-latest"><span class="icon icon-play" aria-hidden="true"></span>看最新一话</button>
+        <button type="button" class="button ghost dialog-icon-button" id="detail-rematch" data-action="rematch" aria-label="更新信息" title="更新信息"><span class="icon icon-refresh" aria-hidden="true"></span></button>
         <button type="button" class="button primary hidden" id="detail-favorite-add" data-action="add-favorite-to-shelf"><span class="icon icon-plus" aria-hidden="true"></span>加入书架</button>
-        <button type="button" class="button ghost hidden" id="detail-favorite-download" data-action="download-favorite"><span class="icon icon-download" aria-hidden="true"></span>下载到书架</button>
+        <button type="button" class="button ghost dialog-icon-button hidden" id="detail-favorite-download" data-action="download-favorite" aria-label="下载到本地" title="下载到本地"><span class="icon icon-download" aria-hidden="true"></span></button>
       </div>
         <label class="field detail-local-only"><span>显示昵称</span><input id="detail-nickname" name="nickname" placeholder="设置后优先作为主标题"></label>
         <label class="field detail-local-only"><span>我的备注</span><textarea id="detail-note" name="note" rows="4" placeholder="记录版本、翻译、阅读感受……"></textarea></label>
-        <fieldset id="detail-cover-privacy-settings" class="cover-privacy-editor detail-local-only">
-          <legend>封面健全模式</legend>
-          <label class="privacy-enable"><input id="detail-cover-privacy-enabled" type="checkbox"><span>此封面启用渐变亚克力</span></label>
-          <div class="privacy-fields">
-            <label><span>遮挡方向</span><select id="detail-cover-privacy-direction"><option value="below">起点以下</option><option value="above">起点以上</option></select></label>
-            <label><span>模糊起点 <output id="detail-cover-privacy-value">58%</output></span><input id="detail-cover-privacy-start" type="range" min="15" max="85" value="58" step="1"></label>
-          </div>
-          <small>仅在设置中开启健全模式后生效；始终保留至少 15% 封面可见。</small>
-        </fieldset>
+        <div class="rating-editor">
+          <label for="detail-rating">内容分级</label>
+          <select id="detail-rating"><option value="auto">自动识别</option><option value="safe">非 H</option><option value="adult">H</option></select>
+        </div>
       <div class="metadata-block"><span>作者</span><div id="detail-authors" class="chip-list"></div></div>
       <div class="metadata-block"><span>标签</span><div id="detail-tags" class="chip-list"></div></div>
       <div class="metadata-block" id="detail-works-block"><span>作品</span><div id="detail-works" class="chip-list"></div></div>
       <div class="metadata-block" id="detail-actors-block"><span>登场人物</span><div id="detail-actors" class="chip-list"></div></div>
       <div class="metadata-block detail-local-only"><span>所在目录</span><div id="detail-collections" class="check-list"></div></div>
       <div class="path-block detail-local-only"><span>本地路径</span><code id="detail-path">—</code></div>
+      </div>
       <div class="drawer-footer detail-local-only">
-        <button type="button" class="button danger" data-action="remove-comic"><span class="icon icon-trash" aria-hidden="true"></span>移出书架</button>
-        <button type="submit" class="button primary"><span class="icon icon-save" aria-hidden="true"></span>保存修改</button>
+        <button type="button" class="button ghost dialog-icon-button destructive-icon" data-action="remove-comic" aria-label="移出书架" title="移出书架"><span class="icon icon-trash" aria-hidden="true"></span></button>
+        <button type="submit" class="button primary dialog-icon-button" aria-label="保存修改" title="保存修改"><span class="icon icon-tick" aria-hidden="true"></span></button>
       </div>
     </form>
   </aside>
@@ -303,10 +317,9 @@
   <div id="query-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="query-title" aria-hidden="true">
     <form class="modal-card query-card" id="query-form">
       <button type="button" class="icon-button modal-close" data-close-modal="query-dialog" aria-label="关闭车牌查询"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">JM LOOKUP</p>
       <h2 id="query-title">通过车牌查找</h2>
       <p class="muted">输入数字、JM123456，或粘贴一段包含车牌的文本。</p>
-      <div class="plate-input"><span>JM</span><input id="plate-input" placeholder="123456" autofocus><button class="button primary" type="submit"><span class="icon icon-search" aria-hidden="true"></span>查询</button></div>
+      <div class="plate-input"><span>JM</span><input id="plate-input" placeholder="123456" autofocus><button class="button primary dialog-icon-button" type="submit" aria-label="查询" title="查询"><span class="icon icon-search" aria-hidden="true"></span></button></div>
       <div id="query-status" class="inline-status hidden"></div>
       <div id="query-result" class="query-result hidden"></div>
     </form>
@@ -315,17 +328,22 @@
   <div id="settings-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-hidden="true">
     <form class="modal-card settings-card" id="settings-form">
       <button type="button" class="icon-button modal-close" data-close-modal="settings-dialog" aria-label="关闭信息源设置"><span class="icon icon-close" aria-hidden="true"></span></button>
-        <p class="eyebrow">APP SETTINGS</p>
-        <h2 id="settings-title">JmShelf 设置</h2>
-        <p class="muted">设置封面健全模式、下载目录与网络代理。</p>
-      <label class="field"><span>默认下载地址</span><div class="field-action"><input id="download-path" placeholder="未设置时下载前询问"><button class="button ghost" type="button" id="select-download-path"><span class="icon icon-folder" aria-hidden="true"></span>选择…</button></div></label>
-        <label class="sanity-mode-setting"><input id="sanity-mode" type="checkbox"><span><strong>健全模式</strong><small>在书架与系列页面为已配置封面叠加渐变亚克力模糊。</small></span></label>
+      <h2 id="settings-title">JmShelf 设置</h2>
+      <label class="field"><span>默认下载目录</span><div class="field-action"><input id="download-path" placeholder="未设置时下载前询问"><button class="button ghost dialog-icon-button" type="button" id="select-download-path" aria-label="选择下载目录" title="选择下载目录"><span class="icon icon-folder" aria-hidden="true"></span></button></div></label>
       <label class="field"><span>网络代理（可选）</span><input id="proxy-address" placeholder="例如 http://127.0.0.1:7890"></label>
+      <section class="settings-shortcuts rating-setting">
+        <div><strong id="rating-label">仅显示非 H 作品</strong><small>按标签筛选，优先使用作品详情中的手动标记</small></div>
+        <button type="button" id="sanity-mode" role="switch" aria-checked="false" aria-labelledby="rating-label"></button>
+      </section>
       <section class="settings-shortcuts" aria-label="应用信息">
         <div><strong>应用更新</strong><small>每次启动时自动检查</small></div>
-        <button type="button" class="button ghost" id="app-update-check"><span class="icon icon-refresh" aria-hidden="true"></span>检查更新</button>
-      <button type="button" class="button ghost" id="open-about"><span class="icon icon-info" aria-hidden="true"></span>关于</button>
+        <button type="button" class="button ghost dialog-icon-button" id="app-update-check" aria-label="检查应用更新" title="检查应用更新"><span class="icon icon-refresh" aria-hidden="true"></span></button>
+      <button type="button" class="button ghost dialog-icon-button" id="open-about" aria-label="关于 JmShelf" title="关于 JmShelf"><span class="icon icon-info" aria-hidden="true"></span></button>
       </section>
+      <details id="online-diagnostics" class="login-note">
+        <summary>JM 加载与缓存</summary>
+        <p id="online-timing-stats"></p><p id="online-diagnostics-status" role="status"></p>
+      </details>
       <div id="settings-status" class="inline-status"></div>
       <div class="modal-footer"><button class="button ghost" type="button" id="exit-app"><span class="icon icon-close" aria-hidden="true"></span>退出 JmShelf</button><button class="button primary" type="submit"><span class="icon icon-save" aria-hidden="true"></span>保存并检测</button></div>
     </form>
@@ -334,12 +352,11 @@
   <div id="account-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-hidden="true">
     <div class="modal-card account-card">
       <button type="button" class="icon-button modal-close" data-close-modal="account-dialog" aria-label="关闭 JM 登录"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">JM ACCOUNT</p>
       <h2 id="account-title">JM 登录</h2>
       <div class="account-block">
         <div class="account-heading"><span>账号状态</span><small id="account-status">未登录</small></div>
         <div class="account-fields"><input id="account-username" autocomplete="username" placeholder="账号"><input id="account-password" type="password" autocomplete="current-password" placeholder="密码"></div>
-        <div class="account-actions"><button class="button ghost" type="button" id="account-logout"><span class="icon icon-close" aria-hidden="true"></span>退出登录</button><button class="button primary" type="button" id="account-login"><span class="icon icon-user" aria-hidden="true"></span>登录账号</button></div>
+        <div class="account-actions"><button class="button ghost" type="button" id="account-logout"><span class="icon icon-close" aria-hidden="true"></span>退出登录</button><button class="button primary" type="button" id="account-login"><span class="icon icon-user" aria-hidden="true"></span>登录</button></div>
         <p>账号、密码与会话保存在本机数据目录，启动后直接读取。</p>
       </div>
       <details class="login-note"><summary>登录信息如何保存？</summary><p>登录信息以可读 JSON 保存在本机 <code>jm-account.json</code>；不会上传到 JmShelf 之外的服务。</p></details>
@@ -351,7 +368,7 @@
       <button type="button" class="icon-button modal-close" data-close-modal="app-update-dialog" aria-label="关闭更新详情"><span class="icon icon-close" aria-hidden="true"></span></button>
       <header class="app-update-hero">
         <img src="/ukp.png" alt="" class="app-update-logo">
-        <div><p class="eyebrow">JMSHELF UPDATE</p><h2 id="app-update-title">应用更新</h2><p id="app-update-version">当前版本 —</p></div>
+        <div><h2 id="app-update-title">应用更新</h2><p id="app-update-version">当前版本 —</p></div>
       </header>
       <section class="app-update-summary">
         <div class="app-update-route"><span><small>当前</small><strong id="app-update-current">—</strong></span><i class="icon icon-arrow-right" aria-hidden="true"></i><span><small>最新</small><strong id="app-update-target">—</strong></span></div>
@@ -359,18 +376,7 @@
       </section>
       <section class="app-update-notes-panel"><div><span>版本变化</span><small>更新内容</small></div><ul id="app-update-notes" class="app-update-notes hidden"></ul><p id="app-update-notes-empty" class="muted">检查后将在这里显示更新内容。</p></section>
       <div class="app-update-progress hidden" id="app-update-progress"><i></i><span>0%</span></div>
-      <div class="modal-footer app-update-actions"><button type="button" class="button ghost" id="app-update-retry"><span class="icon icon-refresh" aria-hidden="true"></span>重新检查</button><button type="button" class="button primary hidden" id="app-update-download"><span class="icon icon-download" aria-hidden="true"></span>下载更新文件</button><button type="button" class="button primary hidden" id="app-update-apply"><span class="icon icon-refresh" aria-hidden="true"></span>重启并更新</button></div>
-    </div>
-  </div>
-
-  <div id="library-update-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="library-update-title" aria-hidden="true">
-    <div class="modal-card library-update-card">
-      <button type="button" class="icon-button modal-close" data-close-modal="library-update-dialog" aria-label="关闭禁漫书库更新"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">LIBRARY UPDATE</p>
-      <h2 id="library-update-title">禁漫书库发现更新</h2>
-      <p class="muted" id="library-update-summary">启动检查完成。</p>
-      <div id="library-update-list" class="library-update-list"></div>
-      <div class="modal-footer"><button type="button" class="button ghost" data-close-modal="library-update-dialog"><span class="icon icon-close" aria-hidden="true"></span>知道了</button></div>
+      <div class="modal-footer app-update-actions"><button type="button" class="button ghost dialog-icon-button" id="app-update-retry" aria-label="重新检查更新" title="重新检查更新"><span class="icon icon-refresh" aria-hidden="true"></span></button><button type="button" class="button primary hidden dialog-icon-button" id="app-update-download" aria-label="下载更新" title="下载更新"><span class="icon icon-download" aria-hidden="true"></span></button><button type="button" class="button primary hidden" id="app-update-apply"><span class="icon icon-refresh" aria-hidden="true"></span>重启并更新</button></div>
     </div>
   </div>
 
@@ -378,7 +384,6 @@
     <div class="modal-card about-card">
       <button type="button" class="icon-button modal-close" data-close-modal="about-dialog" aria-label="关闭关于页面"><span class="icon icon-close" aria-hidden="true"></span></button>
       <img src="/ukp.png" alt="JmShelf" class="about-logo">
-      <p class="eyebrow">ABOUT JMSHELF</p>
       <h2 id="about-title">JmShelf</h2>
       <p class="about-version" id="about-version">版本 —</p>
       <p class="muted" id="about-description">轻量、快速、安心的本地漫画书架与阅读器</p>
@@ -389,17 +394,15 @@
   <div id="collection-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="collection-dialog-title" aria-hidden="true">
     <form class="modal-card" id="collection-form">
       <button type="button" class="icon-button modal-close" data-close-modal="collection-dialog" aria-label="关闭目录编辑"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">NEW COLLECTION</p>
       <h2 id="collection-dialog-title">新建收藏夹</h2>
       <label class="field"><span>目录名称</span><input id="collection-name" placeholder="例如：待读、汉化组、年度精选" required></label>
       <label class="field"><span>上级目录</span><select id="collection-parent"><option value="">顶层目录</option></select></label>
-      <div class="modal-footer"><button type="button" class="button danger hidden" id="delete-collection"><span class="icon icon-trash" aria-hidden="true"></span>删除这个目录</button><span id="collection-hint" class="muted">一本可以同时放进多个目录</span><button class="button primary" type="submit" id="save-collection"><span class="icon icon-save" aria-hidden="true"></span><span>创建目录</span></button></div>
+      <div class="modal-footer"><button type="button" class="button danger hidden" id="delete-collection"><span class="icon icon-trash" aria-hidden="true"></span>删除目录</button><span id="collection-hint" class="muted">一本可以同时放进多个目录</span><button class="button primary" type="submit" id="save-collection"><span class="icon icon-save" aria-hidden="true"></span><span>创建目录</span></button></div>
     </form>
   </div>
 
   <div id="confirm-dialog" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message" aria-hidden="true">
     <div class="modal-card confirm-card">
-      <p class="eyebrow">PLEASE CONFIRM</p>
       <h2 id="confirm-title">确认操作</h2>
       <p id="confirm-message" class="muted"></p>
       <div class="modal-footer"><button type="button" class="button ghost" data-action="confirm-cancel"><span class="icon icon-close" aria-hidden="true"></span>取消</button><div class="modal-footer-actions"><button type="button" class="button danger hidden" data-action="confirm-alternative" id="confirm-alternative"><span class="icon icon-trash" aria-hidden="true"></span><span>删除全部</span></button><button type="button" class="button danger" data-action="confirm-accept" id="confirm-accept"><span class="icon icon-tick" aria-hidden="true"></span><span>确认</span></button></div></div>
@@ -409,7 +412,6 @@
   <div id="series-builder-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="series-builder-title" aria-hidden="true">
     <form class="modal-card series-builder-card" id="series-builder-form">
       <button type="button" class="icon-button modal-close" data-close-modal="series-builder-dialog" aria-label="关闭系列创建"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">LIBRARY SERIES</p>
       <h2 id="series-builder-title">添加系列</h2>
       <div class="series-scroll-region series-builder-content" tabindex="0" role="region" aria-label="选择系列本子">
       <p class="muted">按阅读顺序点击本子。系列名称和主封面自动沿用第 1 本。</p>
@@ -430,14 +432,22 @@
   <div id="series-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="series-title" aria-hidden="true">
     <div class="modal-card series-view-card">
       <button type="button" class="icon-button modal-close" data-close-modal="series-dialog" aria-label="关闭系列"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <p class="eyebrow">SERIES</p>
+      <button type="button" class="icon-button hidden" id="series-refresh" data-action="refresh-series" aria-label="检查更新" title="检查更新"><span class="icon icon-refresh" aria-hidden="true"></span></button>
       <h2 id="series-title">系列</h2>
       <p class="muted" id="series-subtitle"></p>
       <div id="series-update-status" class="series-update-status hidden" aria-live="polite"></div>
       <div id="series-chapter-scroll" class="series-scroll-region" tabindex="0" role="region" aria-label="系列章节">
         <div id="series-book-list" class="series-book-list"></div>
       </div>
-      <div class="modal-footer"><button type="button" class="button danger" data-action="dissolve-series"><span class="icon icon-trash" aria-hidden="true"></span>解除这个系列</button><div class="modal-footer-actions"><button type="button" class="button ghost hidden" id="series-refresh" data-action="refresh-series"><span class="icon icon-refresh" aria-hidden="true"></span><span>检查更新</span></button><button type="button" class="button primary" id="series-continue-reading" data-action="continue-series"><span class="icon icon-play" aria-hidden="true"></span><span>继续阅读</span></button><button type="button" class="button ghost" data-close-modal="series-dialog"><span class="icon icon-close" aria-hidden="true"></span>关闭</button></div></div>
+      <div class="modal-footer" id="series-footer">
+        <details class="series-more">
+          <summary class="icon-button" aria-label="更多系列操作" title="更多系列操作"><span aria-hidden="true">···</span></summary>
+          <div class="series-more-menu">
+            <button type="button" class="button ghost" data-action="dissolve-series"><span class="icon icon-trash" aria-hidden="true"></span><span>解除系列</span></button>
+          </div>
+        </details>
+        <button type="button" class="button primary" id="series-continue-reading" data-action="continue-series"><span class="icon icon-play" aria-hidden="true"></span><span>继续阅读</span></button>
+      </div>
     </div>
   </div>
 
@@ -446,6 +456,7 @@
       <button class="icon-button" data-action="close-reader" aria-label="返回书架"><span class="icon icon-arrow-left" aria-hidden="true"></span></button>
       <button class="icon-button reader-directory-toggle" data-action="toggle-reader-directory" aria-label="显示章节目录" title="章节目录"><span class="icon icon-list" aria-hidden="true"></span></button>
       <div class="reader-heading"><strong id="reader-title">阅读</strong><span id="reader-progress">0 / 0</span></div>
+      <button id="preview-retry" type="button" class="button ghost hidden" data-action="retry-preview-stream">重试预览</button>
       <div class="reader-chapter-nav">
         <button type="button" class="button ghost" id="reader-chapter-prev" data-action="reader-chapter-prev"><span class="icon icon-arrow-left" aria-hidden="true"></span><span>上一话</span></button>
         <button type="button" class="button ghost" id="reader-chapter-next" data-action="reader-chapter-next"><span>下一话</span><span class="icon icon-arrow-right" aria-hidden="true"></span></button>
@@ -466,7 +477,7 @@
         </div>
         <button type="button" class="reader-option-button hidden" id="reader-book-direction" data-action="toggle-book-direction" aria-pressed="false" title="当前为右页前进，点击切换"><span class="icon icon-arrow-right" aria-hidden="true"></span><span>右页前进</span></button>
         <label id="reader-width-control">宽度 <input id="reader-width" type="range" min="680" max="1600" value="1100" step="20"></label>
-        <button class="button ghost" data-action="reader-top"><span class="icon icon-arrow-up" aria-hidden="true"></span><span>回到顶部</span></button>
+        <button class="button ghost" data-action="reader-top" title="回到顶部"><span class="icon icon-arrow-up" aria-hidden="true"></span><span>回到顶部</span></button>
       </div>
     </header>
     <button type="button" id="reader-directory-scrim" class="reader-directory-scrim hidden" data-action="toggle-reader-directory" aria-label="隐藏章节目录"></button>
@@ -481,6 +492,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=20260925-01"></script>
+  <script type="module" src="/app.js?v=20261224-08"></script>
 </body>
 </html>

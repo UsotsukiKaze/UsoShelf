@@ -53,6 +53,11 @@ function extract(first, next) { return source.slice(source.indexOf(first), sourc
   preview.startPreviewStreamUpdates({ pageCount: 7 }, '701');
   await polls.shift()();
   assert.equal(shown[0], 4, 'Only complete four-page groups should be displayed');
+  preview.api = async () => { throw new Error('Temporary connection failure'); };
+  await polls.shift()();
+  assert.equal(polls.length, 1, 'A transient failure should schedule another status check');
+  assert.deepEqual(shown, [4], 'Already loaded pages stay visible during a retry');
+
   preview.api = async () => ({ status: 'ready', pageCount: 7, pages: Array.from({ length: 7 }, (_, index) => ({ index })) });
   await polls.shift()();
   assert.equal(shown[1], 7, 'Final partial group must be shown');

@@ -341,11 +341,38 @@ def test_adding_one_source_comic_immediately_creates_hidden_update_subscription(
         assert series[0]["updateSupported"] is True
 
 
-def test_delete_comic_removes_record_and_local_storage(tmp_path: Path) -> None:
+def test_delete_comic_removes_record_and_local_storage(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    app = create_app(tmp_path / "data")
+    events = []
+    remove_tree = shutil.rmtree
+
+    def observed_remove_tree(path, *args, **kwargs):
+        if ".jmshelf-delete-" in Path(path).name:
+            assert events == ["response sent"]
+            events.append("files cleaned")
+        remove_tree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", observed_remove_tree)
+
+    async def observed_app(scope, receive, send):
+        async def observed_send(message):
+            await send(message)
+            if (
+                scope.get("method") == "DELETE"
+                and message["type"] == "http.response.body"
+                and not message.get("more_body", False)
+            ):
+                assert not app.state.database.list_comics()
+                events.append("response sent")
+
+        await app(scope, receive, observed_send)
+
     comic_root = tmp_path / "downloads" / "JM123456" / "测试本子"
     comic_root.mkdir(parents=True)
     (comic_root / "001.jpg").write_bytes(b"image")
-    with TestClient(create_app(tmp_path / "data")) as client:
+    with TestClient(observed_app) as client:
         comic = client.post(
             "/api/comics",
             headers=HEADERS,
@@ -355,6 +382,7 @@ def test_delete_comic_removes_record_and_local_storage(tmp_path: Path) -> None:
         assert deleted.status_code == 200
         assert deleted.json()["deletedCount"] == 1
         assert not comic_root.exists()
+        assert events == ["response sent", "files cleaned"]
         assert client.get(f"/api/comics/{comic['id']}").status_code == 404
 
 
@@ -1521,3 +1549,19 @@ def test_preview_cache_keeps_four_recent_albums(tmp_path: Path) -> None:
 
         preview_root = app.state.data_root / "cache" / "previews"
         assert len([folder for folder in preview_root.iterdir() if folder.is_dir()]) == 4
+
+
+def test_non_h_mode_and_overrides_survive_restart(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    app = create_app(root)
+    app.state.database.set_setting("privacy.sanityMode", "1")
+    with TestClient(app, headers=HEADERS) as client:
+        assert client.get("/api/settings").json()["sanityMode"] is False
+        client.patch("/api/settings", json={"sanityMode": True}).raise_for_status()
+        client.put("/api/content-rating", json={"key": "jm:123", "rating": "safe"}).raise_for_status()
+    with TestClient(create_app(root), headers=HEADERS) as client:
+        settings = client.get("/api/settings").json()
+        assert settings["sanityMode"] is True
+        assert settings["contentRatings"] == {"jm:123": "safe"}
+        client.put("/api/content-rating", json={"key": "jm:123", "rating": "auto"}).raise_for_status()
+        assert client.get("/api/settings").json()["contentRatings"] == {}

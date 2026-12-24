@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.resolve(__dirname, '../../public/app.js'), '
 function extract(first, next) { return source.slice(source.indexOf(first), source.indexOf(next, source.indexOf(first))); }
 const nodes = new Map();
 const context = {
-  state: { online: { recommendations: [], excludedRecommendationTags: ['Bad'], recommendationBatch: 0, recommendationBatchCount: 1 },
+  state: { settings: {}, online: { recommendations: [], excludedRecommendationTags: ['Bad'], recommendationBatch: 0, recommendationBatchCount: 1 },
     readerPreview: false, readerComic: { id: 'chapter', progressPage: 69, pageCount: 80 }, readerResumePage: 69,
     readerPageIndex: 3, readerPages: [{ index: 0 }, { index: 1 }, { index: 2 }, { index: 3 }], readerMode: 'page' },
   $: (selector) => {
@@ -26,6 +26,19 @@ const context = {
   api: () => { throw new Error('must not overwrite an unloaded bookmark'); },
 };
 vm.createContext(context);
+vm.runInContext(extract('function ratingKey(', 'function renderRating('), context);
+vm.runInContext(extract('function librarySortMetrics(', 'function renderLibraryEmptyState('), context);
+context.state.librarySort = 'updated';
+const book = (id, createdAt, lastReadAt) => ({ kind: 'comic', value: { id, createdAt, updatedAt: lastReadAt, lastReadAt } });
+const books = [book('old', '2025-01-01', '2026-01-01'), book('new', '2025-02-01', null)];
+assert.equal(context.sortLibraryItems(books)[0].value.id, 'new');
+context.state.librarySort = 'recent-read';
+assert.equal(context.sortLibraryItems(books)[0].value.id, 'old');
+context.state.settings.sanityMode = true;
+assert.equal(context.visibleComic({ tags: ['非 Ｈ'] }), true);
+assert.equal(context.visibleComic({ tags: ['非H以外'] }), false);
+assert.equal(context.visibleComic({ tags: [] }), false);
+context.state.settings.sanityMode = false;
 vm.runInContext(extract('function renderOnlineRecommendations()', 'function replayAnimation'), context);
 context.state.online.recommendations = [
   { id: 'forbidden', metadataLoaded: true, tags: ['BAD'] },
