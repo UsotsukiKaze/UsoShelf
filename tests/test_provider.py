@@ -345,14 +345,16 @@ def test_api_client_strips_utf8_bom_before_upstream_validation(tmp_path: Path) -
     class ApiClient:
         client_key = "api"
 
-        def raise_if_resp_should_retry(self, response, is_image=False):
+        def raise_if_resp_should_retry(self, response, is_image=False, ts=None):
+            if not is_image:
+                assert ts == 12345
             if not is_image and not response.text.startswith("{"):
                 raise ValueError("response does not begin with JSON")
             return response
 
     client = provider._enable_api_bom_compat(ApiClient())
     response = Response(b'\xef\xbb\xbf{"code":200}')
-    assert client.raise_if_resp_should_retry(response).text == '{"code":200}'
+    assert client.raise_if_resp_should_retry(response, ts=12345).text == '{"code":200}'
     assert response.content == b'{"code":200}'
     image = Response(b"\xef\xbb\xbfimage")
     assert client.raise_if_resp_should_retry(image, True).content == image.content
@@ -845,6 +847,11 @@ def test_api_album_adapter_keeps_duplicate_and_fractional_episode_sorts(tmp_path
         "tags": [],
         "works": [],
         "actors": [],
+        "total_photos": "5",
+        "addtime": "1710000000",
+        "is_favorite": False,
+        "liked": False,
+        "series_id": "0",
         "related_list": [],
         "description": "",
         "author": ["作者"],
@@ -866,6 +873,21 @@ def test_later_photo_id_resolves_only_that_photo(tmp_path: Path) -> None:
     result = provider.lookup("1096733")
     assert [item["sourceId"] for item in result["items"]] == ["1096733"]
     assert result["seriesId"] == "1019294"
+    database.close()
+
+
+def test_chapter_lookup_falls_back_to_parent_when_album_endpoint_rejects_chapter(tmp_path: Path) -> None:
+    provider, database, client, _ = build_provider(tmp_path)
+
+    def album_for_id(source_id):
+        if source_id == "1096733":
+            raise ValueError("请求的本子不存在")
+        assert source_id == "1019294"
+        return client.album
+
+    client.get_album_detail = album_for_id
+    result = provider.lookup("1096733", defer_covers=True)
+    assert [item["sourceId"] for item in result["items"]] == ["1096733"]
     database.close()
 
 
@@ -961,12 +983,14 @@ def test_online_metadata_for_different_albums_is_not_globally_serialized(tmp_pat
             )
 
     provider._new_html_client = lambda direct=False: MetadataClient()
+    # Choose a pair that would contend in the former 64-bucket lock table.
+    other = next(str(i) for i in range(702, 10000) if hash(str(i)) % 64 == hash("701") % 64)
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(provider.online_metadata, ["701"])
-        second = executor.submit(provider.online_metadata, ["702"])
+        second = executor.submit(provider.online_metadata, [other])
         results = [first.result(timeout=3), second.result(timeout=3)]
 
-    assert [result["items"][0]["albumId"] for result in results] == ["701", "702"]
+    assert [result["items"][0]["albumId"] for result in results] == ["701", other]
     assert all(result["items"][0]["tags"] for result in results)
     database.close()
 

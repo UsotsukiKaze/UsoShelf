@@ -77,7 +77,7 @@ def test_application_update_controls_and_endpoints_are_wired() -> None:
     assert 'id="launch-screen"' in html
     assert "setTimeout(enterApplication, launchWait)" in javascript
     assert "Math.min(3000, desktopDeadline - Date.now())" in javascript
-    assert "pollLibraryCheck(resolve)" in javascript
+    assert "localReady.then(pollLibraryCheck)" in javascript
     assert 'id="app-update-current"' in html
     assert 'id="app-update-target"' in html
     assert "app-update-summary" in html
@@ -248,8 +248,8 @@ def test_context_menus_status_copy_and_prominent_delete_controls_are_present() -
     assert "已连接 JM" in javascript
     assert "仅监听 127.0.0.1" not in html
     assert 'data-action="remove-comic" aria-label="移出书架"' in html
-    assert 'id="confirm-alternative"' in html
-    assert "choice === 'alternative'" in javascript
+    assert 'id="delete-handle"' in html
+    assert "choice === 'delete'" in javascript
     assert 'class="button danger hidden" id="delete-collection"' in html
     assert "缓存以供阅读" in javascript
     assert "清除阅读缓存" in javascript

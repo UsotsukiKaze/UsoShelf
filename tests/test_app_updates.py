@@ -34,6 +34,7 @@ def write_update_zip(path: Path, *, unsafe_name: str | None = None) -> None:
 
 
 def test_version_key_handles_semantic_and_prefixed_versions() -> None:
+    assert version_key("1.4.0") < version_key("2.0.0-Beta12251008") < version_key("2.0.0")
     assert version_key("v1.10.2") > version_key("1.9.9")
     assert version_key("1.0.0") == version_key("1.0")
     assert version_key("preview") == version_key("0")

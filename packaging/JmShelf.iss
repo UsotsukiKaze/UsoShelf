@@ -1,6 +1,6 @@
 #define MyAppName "JmShelf"
-#define MyAppVersion "1.4.0"
-#define MyAppNumericVersion "1.4.0.0"
+#define MyAppVersion "2.0.0"
+#define MyAppNumericVersion "2.0.0.0"
 #define MyAppPublisher "UsotsukiKaze"
 #define MyAppExeName "JmShelf.exe"
 #define MyAppSourceDir GetEnv("JMSHELF_INSTALLER_SOURCE_DIR")
@@ -36,6 +36,8 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppNumericVersion}
+VersionInfoTextVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
 #if GetEnv("JMSHELF_SIGN_CERT_THUMBPRINT") != ""
 SignTool=jmshelf
 SignedUninstaller=yes

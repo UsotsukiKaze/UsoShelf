@@ -17,7 +17,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=20261224-08">
+  <link rel="stylesheet" href="/styles.css?v=20261225-badge-05">
 </head>
 <body>
   <div id="launch-screen" role="status">
@@ -30,7 +30,7 @@
       <div class="brand-shell">
         <button type="button" class="brand" id="home-link" aria-label="返回主页" title="主页">
           <div class="brand-mark"><img src="/ukp.png" alt=""></div>
-          <span><strong>JmShelf</strong></span>
+          <div><strong>JmShelf</strong><span>PRIVATE LIBRARY</span></div>
         </button>
         <button type="button" id="app-update-new" class="app-update-new hidden" aria-label="查看可用更新" title="发现新版本">NEW</button>
       </div>
@@ -40,7 +40,7 @@
           <span class="nav-icon icon icon-grid" aria-hidden="true"></span><span>我的书架</span><small id="all-count">0</small>
         </button>
         <button class="nav-item jm-online-nav" data-collection="jm-online">
-          <span class="nav-icon icon icon-book" aria-hidden="true"></span><span>JMonline</span>
+          <span class="nav-icon icon icon-globe" aria-hidden="true"></span><span>JMOnline</span>
         </button>
         <button class="nav-item jm-favorites-nav" data-collection="jm-favorites">
           <span class="nav-icon icon icon-heart" aria-hidden="true"></span><span>JM 收藏</span><small id="jm-favorites-count">—</small>
@@ -298,7 +298,7 @@
         <label class="field detail-local-only"><span>我的备注</span><textarea id="detail-note" name="note" rows="4" placeholder="记录版本、翻译、阅读感受……"></textarea></label>
         <div class="rating-editor">
           <label for="detail-rating">内容分级</label>
-          <select id="detail-rating"><option value="auto">自动识别</option><option value="safe">非 H</option><option value="adult">H</option></select>
+          <select id="detail-rating"><option value="auto">自动识别</option><option value="safe">非 H</option><option value="adult">手动 · R18</option></select>
         </div>
       <div class="metadata-block"><span>作者</span><div id="detail-authors" class="chip-list"></div></div>
       <div class="metadata-block"><span>标签</span><div id="detail-tags" class="chip-list"></div></div>
@@ -337,8 +337,8 @@
       </section>
       <section class="settings-shortcuts" aria-label="应用信息">
         <div><strong>应用更新</strong><small>每次启动时自动检查</small></div>
-        <button type="button" class="button ghost dialog-icon-button" id="app-update-check" aria-label="检查应用更新" title="检查应用更新"><span class="icon icon-refresh" aria-hidden="true"></span></button>
-      <button type="button" class="button ghost dialog-icon-button" id="open-about" aria-label="关于 JmShelf" title="关于 JmShelf"><span class="icon icon-info" aria-hidden="true"></span></button>
+        <button type="button" class="button ghost" id="app-update-check"><span class="icon icon-refresh" aria-hidden="true"></span>检查更新</button>
+      <button type="button" class="button ghost" id="open-about"><span class="icon icon-info" aria-hidden="true"></span>关于</button>
       </section>
       <details id="online-diagnostics" class="login-note">
         <summary>JM 加载与缓存</summary>
@@ -368,7 +368,7 @@
       <button type="button" class="icon-button modal-close" data-close-modal="app-update-dialog" aria-label="关闭更新详情"><span class="icon icon-close" aria-hidden="true"></span></button>
       <header class="app-update-hero">
         <img src="/ukp.png" alt="" class="app-update-logo">
-        <div><h2 id="app-update-title">应用更新</h2><p id="app-update-version">当前版本 —</p></div>
+        <div><p class="eyebrow">JMSHELF UPDATE</p><h2 id="app-update-title">应用更新</h2><p id="app-update-version">当前版本 —</p></div>
       </header>
       <section class="app-update-summary">
         <div class="app-update-route"><span><small>当前</small><strong id="app-update-current">—</strong></span><i class="icon icon-arrow-right" aria-hidden="true"></i><span><small>最新</small><strong id="app-update-target">—</strong></span></div>
@@ -376,7 +376,7 @@
       </section>
       <section class="app-update-notes-panel"><div><span>版本变化</span><small>更新内容</small></div><ul id="app-update-notes" class="app-update-notes hidden"></ul><p id="app-update-notes-empty" class="muted">检查后将在这里显示更新内容。</p></section>
       <div class="app-update-progress hidden" id="app-update-progress"><i></i><span>0%</span></div>
-      <div class="modal-footer app-update-actions"><button type="button" class="button ghost dialog-icon-button" id="app-update-retry" aria-label="重新检查更新" title="重新检查更新"><span class="icon icon-refresh" aria-hidden="true"></span></button><button type="button" class="button primary hidden dialog-icon-button" id="app-update-download" aria-label="下载更新" title="下载更新"><span class="icon icon-download" aria-hidden="true"></span></button><button type="button" class="button primary hidden" id="app-update-apply"><span class="icon icon-refresh" aria-hidden="true"></span>重启并更新</button></div>
+      <div class="modal-footer app-update-actions"><button type="button" class="button ghost" id="app-update-retry"><span class="icon icon-refresh" aria-hidden="true"></span>重新检查</button><button type="button" class="button primary hidden" id="app-update-download"><span class="icon icon-download" aria-hidden="true"></span>下载更新文件</button><button type="button" class="button primary hidden" id="app-update-apply"><span class="icon icon-refresh" aria-hidden="true"></span>重启并更新</button></div>
     </div>
   </div>
 
@@ -384,6 +384,7 @@
     <div class="modal-card about-card">
       <button type="button" class="icon-button modal-close" data-close-modal="about-dialog" aria-label="关闭关于页面"><span class="icon icon-close" aria-hidden="true"></span></button>
       <img src="/ukp.png" alt="JmShelf" class="about-logo">
+      <p class="eyebrow">ABOUT JMSHELF</p>
       <h2 id="about-title">JmShelf</h2>
       <p class="about-version" id="about-version">版本 —</p>
       <p class="muted" id="about-description">轻量、快速、安心的本地漫画书架与阅读器</p>
@@ -405,27 +406,41 @@
     <div class="modal-card confirm-card">
       <h2 id="confirm-title">确认操作</h2>
       <p id="confirm-message" class="muted"></p>
-      <div class="modal-footer"><button type="button" class="button ghost" data-action="confirm-cancel"><span class="icon icon-close" aria-hidden="true"></span>取消</button><div class="modal-footer-actions"><button type="button" class="button danger hidden" data-action="confirm-alternative" id="confirm-alternative"><span class="icon icon-trash" aria-hidden="true"></span><span>删除全部</span></button><button type="button" class="button danger" data-action="confirm-accept" id="confirm-accept"><span class="icon icon-tick" aria-hidden="true"></span><span>确认</span></button></div></div>
+      <div id="delete-slider" class="hidden">
+        <div class="delete-track">
+          <span class="delete-cancel" aria-hidden="true"><i class="icon icon-close"></i></span>
+          <span class="delete-hint" aria-hidden="true">滑动删除</span>
+          <span class="delete-end" aria-hidden="true"><i class="icon icon-trash"></i></span>
+          <div class="delete-path"><button type="button" id="delete-handle" role="slider" aria-label="左滑取消，右滑到底删除" aria-valuemin="0" aria-valuemax="100" aria-valuenow="22" aria-valuetext="待确认" aria-describedby="confirm-message" title="左滑取消，右滑删除。键盘方向键选择，回车确认"><i class="icon icon-arrow-right" aria-hidden="true"></i></button></div>
+        </div>
+        <button type="button" id="delete-keep"></button>
+      </div>
+      <div class="modal-footer"><button type="button" class="button ghost" data-action="confirm-cancel"><span class="icon icon-close" aria-hidden="true"></span>取消</button><div class="modal-footer-actions"><button type="button" class="button danger" data-action="confirm-accept" id="confirm-accept"><span class="icon icon-tick" aria-hidden="true"></span><span>确认</span></button></div></div>
     </div>
   </div>
 
   <div id="series-builder-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="series-builder-title" aria-hidden="true">
     <form class="modal-card series-builder-card" id="series-builder-form">
-      <button type="button" class="icon-button modal-close" data-close-modal="series-builder-dialog" aria-label="关闭系列创建"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <h2 id="series-builder-title">添加系列</h2>
-      <div class="series-scroll-region series-builder-content" tabindex="0" role="region" aria-label="选择系列本子">
-      <p class="muted">按阅读顺序点击本子。系列名称和主封面自动沿用第 1 本。</p>
-      <div class="series-picker-section">
-        <div class="series-picker-title"><span>已选顺序</span><small id="series-selected-count">0 本</small></div>
-        <div id="series-selected-list" class="series-selected-list"></div>
+      <button type="button" class="icon-button modal-close" data-close-modal="series-builder-dialog" aria-label="关闭系列编辑"><span class="icon icon-close" aria-hidden="true"></span></button>
+      <h2 id="series-builder-title">新建系列</h2>
+      <label class="series-name-row"><span>系列名称</span><input id="series-name" maxlength="80" autocomplete="off" placeholder="留空时使用第一本的名称"></label>
+      <div class="series-tabs" role="group" aria-label="编辑系列">
+        <button type="button" data-pane="pick">选本 <b id="series-match-count"></b></button>
+        <button type="button" data-pane="order">顺序 <b id="series-selected-count"></b></button>
       </div>
-      <div class="series-picker-section">
-        <div class="series-picker-title"><span>可选本子</span><small>已在系列中的本子不会重复显示</small></div>
-        <div id="series-candidate-list" class="series-candidate-list"></div>
+      <div class="series-scroll-region series-builder-content" role="region" aria-label="选择系列本子">
+        <section class="series-picker-section series-pick">
+          <div class="series-picker-title"><span>选择单行本</span><small id="series-available"></small></div>
+          <label class="series-search"><i class="icon icon-search"></i><input type="search" id="series-search" autocomplete="off" placeholder="搜索书名、作者或车牌" aria-label="搜索单行本"></label>
+          <div id="series-candidate-list" class="series-candidate-list"></div>
+        </section>
+        <section class="series-picker-section series-order-pane">
+          <div class="series-picker-title"><span>阅读顺序</span><small>拖动排序 · 第一本作为封面</small></div>
+          <div id="series-selected-list" class="series-selected-list"></div>
+        </section>
       </div>
-      </div>
-      <div id="series-builder-status" class="inline-status hidden"></div>
-      <div class="modal-footer"><span class="muted">至少选择两本</span><button class="button primary" type="submit"><span class="icon icon-grid-add" aria-hidden="true"></span>创建系列</button></div>
+      <div id="series-builder-status" role="status" class="inline-status hidden"></div>
+      <div class="modal-footer"><span class="muted" id="series-summary"></span><button class="button primary" type="submit">创建系列</button></div>
     </form>
   </div>
 
@@ -440,6 +455,8 @@
         <div id="series-book-list" class="series-book-list"></div>
       </div>
       <div class="modal-footer" id="series-footer">
+        <button type="button" class="button ghost hidden" id="series-edit" data-action="edit-series" aria-label="编辑系列" title="编辑系列"><span class="icon icon-edit" aria-hidden="true"></span>编辑系列</button>
+        <button type="button" class="button ghost dialog-icon-button hidden" id="series-dissolve" data-action="dissolve-series" aria-label="解散系列" title="解散系列"><span class="icon icon-trash" aria-hidden="true"></span></button>
         <details class="series-more">
           <summary class="icon-button" aria-label="更多系列操作" title="更多系列操作"><span aria-hidden="true">···</span></summary>
           <div class="series-more-menu">
@@ -492,6 +509,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=20261224-08"></script>
+  <script type="module" src="/app.js?v=20261225-badge-05"></script>
 </body>
 </html>

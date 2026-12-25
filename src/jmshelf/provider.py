@@ -8,6 +8,7 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
@@ -351,7 +352,7 @@ class JmcomicProvider:
         self._login_restore_done.set()
         self._login_restore_running = False
         self._login_restore_error = ""
-        self._metadata_fetch_locks = [threading.Lock() for _ in range(64)]
+        self._metadata_fetch_locks = weakref.WeakValueDictionary()
         self._metadata_clients = threading.local()
         self._html_domain_lock = threading.Lock()
         self._html_discovery_retry_at = 0.0
@@ -525,10 +526,10 @@ class JmcomicProvider:
         if not callable(validate):
             return client
 
-        def validate_compatible(response: Any, is_image: bool = False) -> Any:
+        def validate_compatible(response: Any, is_image: bool = False, **kwargs: Any) -> Any:
             if not is_image:
                 cls._strip_api_response_bom(response)
-            return validate(response, is_image)
+            return validate(response, is_image, **kwargs)
 
         client.raise_if_resp_should_retry = validate_compatible
         return client
@@ -1836,6 +1837,11 @@ class JmcomicProvider:
         except ValueError:
             return False
 
+    def _metadata_lock(self, source_id: str):
+        # Share a lock only while requests for this album are active or waiting.
+        with self._cache_lock:
+            return self._metadata_fetch_locks.setdefault(source_id, threading.Lock())
+
     def online_metadata(self, album_ids: list[Any], *, background: bool = True) -> dict[str, Any]:
         ordered_ids = list(dict.fromkeys(
             source_id for value in album_ids if (source_id := normalize_plate(value))
@@ -1870,7 +1876,7 @@ class JmcomicProvider:
             # Different cards may hydrate concurrently. Only duplicate requests
             # for the same album are coalesced; unrelated albums never wait on
             # a global metadata lock while network I/O is in progress.
-            with self._metadata_fetch_locks[hash(source_id) % len(self._metadata_fetch_locks)]:
+            with self._metadata_lock(source_id):
                 if cancel_event is not None and cancel_event.is_set():
                     return source_id, None
                 cached_items = self.database.get_online_metadata([source_id])
@@ -2088,7 +2094,7 @@ class JmcomicProvider:
         source_id = normalize_plate(raw_plate)
         if not source_id:
             raise ValueError("请输入至少 3 位数字的车牌")
-        with self._metadata_fetch_locks[hash(source_id) % len(self._metadata_fetch_locks)]:
+        with self._metadata_lock(source_id):
             # Recheck under the same per-album lock used by card hydration. A
             # click can then reuse an in-flight card request instead of issuing
             # a competing album request of its own.
@@ -2224,7 +2230,6 @@ class JmcomicProvider:
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="jm-lookup") as executor:
             album_future = executor.submit(get_album)
             photo_future = executor.submit(get_photo)
-            album = album_future.result()
             try:
                 queried_photo = photo_future.result()
             except Exception:
@@ -2232,7 +2237,15 @@ class JmcomicProvider:
                 # still enough to fetch each real photo below.
                 queried_photo = None
             actual_album_id = str(getattr(queried_photo, "album_id", "") or "")
-            if actual_album_id and actual_album_id != str(album.id):
+            try:
+                album = album_future.result()
+            except Exception:
+                # JM may reject a chapter number on /album even when /chapter
+                # resolves it to a valid parent. Retry only with that parent.
+                if actual_album_id in {"", "0", source_id}:
+                    raise
+                album = None
+            if actual_album_id not in {"", "0"} and (album is None or actual_album_id != str(album.id)):
                 def get_actual_album():
                     with self._query_slot():
                         return self._get_album_detail(client_for_thread(), actual_album_id)
@@ -2348,6 +2361,8 @@ class JmcomicProvider:
                 })
 
         def download_chapter(item_index: int, metadata: dict[str, Any]) -> dict[str, Any]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("下载已取消")
             photo_id = metadata["sourceId"]
             reusable_page_paths = [
                 Path(str(path)).resolve()
@@ -2742,6 +2757,8 @@ class JmcomicProvider:
                 preview_context.__enter__()
             try:
                 with self._download_locks[hash(str(chapter_base)) % len(self._download_locks)]:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("下载已取消")
                     result = option.download_photo(photo_id, downloader=VerifiedDownloader)
             finally:
                 if preview_context is not None:

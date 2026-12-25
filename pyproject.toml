@@ -1,11 +1,11 @@
 [project]
 name = "jmshelf"
-version = "1.4.0"
+version = "2.0.0"
 description = "Local-only Windows comic library and reader"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.116",
-    "jmcomic",
+    "jmcomic>=2.7.17",
     "pillow>=11.3",
     "packaging>=24",
     "pycryptodome>=3.23",

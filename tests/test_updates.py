@@ -34,7 +34,7 @@ def test_series_is_checked_once_per_day_and_records_new_chapters() -> None:
     second = database.upsert_comic({
         "sourceId": "1096733", "seriesId": "1019294", "chapterIndex": 2, "title": "第二话",
     })
-    series = database.create_library_series([first["id"], second["id"]])
+    series = database.create_library_series([first["id"], second["id"]], kind="source")
     provider = StubProvider()
     checker = SeriesUpdateChecker(database, provider)  # type: ignore[arg-type]
 
@@ -102,7 +102,7 @@ def test_startup_check_runs_even_when_series_was_checked_recently() -> None:
     second = database.upsert_comic({
         "sourceId": "1096733", "seriesId": "1019294", "chapterIndex": 2, "title": "第二话",
     })
-    series = database.create_library_series([first["id"], second["id"]])
+    series = database.create_library_series([first["id"], second["id"]], kind="source")
     database.record_library_series_check(series["id"], [], checked_at=datetime.now(UTC).isoformat())
     provider = StubProvider()
     checker = SeriesUpdateChecker(database, provider)  # type: ignore[arg-type]
@@ -125,7 +125,7 @@ def test_startup_worker_exposes_completed_update_summary() -> None:
     second = database.upsert_comic({
         "sourceId": "1096733", "seriesId": "1019294", "chapterIndex": 2, "title": "第二话",
     })
-    series = database.create_library_series([first["id"], second["id"]])
+    series = database.create_library_series([first["id"], second["id"]], kind="source")
     provider = StubProvider()
     checker = SeriesUpdateChecker(
         database,
@@ -196,17 +196,22 @@ def test_startup_auto_updates_before_announcing_new_chapters() -> None:
     database.close()
 
 
-def test_daily_refresh_updates_single_album_once_and_preserves_reader_data() -> None:
+def test_daily_refresh_only_checks_source_series_once_and_preserves_reader_data() -> None:
     database = LibraryDatabase()
-    book = database.upsert_comic({"sourceId": "123456", "title": "旧标题", "nickname": "别名",
+    database.upsert_comic({"sourceId": "123450", "title": "单行本"})
+    custom = [database.upsert_comic({"sourceId": sid, "seriesId": "123451", "title": sid})
+              for sid in ("123451", "123452")]
+    database.create_library_series([item["id"] for item in custom])
+    book = database.upsert_comic({"sourceId": "123456", "seriesId": "123456", "title": "旧标题", "nickname": "别名",
                                   "progressPage": 2, "pageCount": 5})
+    database.ensure_source_series("123456")
     calls = []
 
     class Provider:
         def inspect_series(self, source, *, fresh, background):
             calls.append((source, fresh, background))
             database.upsert_online_metadata({"albumId": source, "title": "新标题", "tags": ["非H"]})
-            return {"items": []}
+            return {"items": [{"sourceId": source, "title": "新标题"}]}
 
     for _ in range(2):
         checker = SeriesUpdateChecker(database, Provider(), initial_delay_seconds=0)

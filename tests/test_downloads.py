@@ -230,3 +230,30 @@ def test_dismiss_finished_tasks_preserves_active_task_and_downloaded_files(tmp_p
     finally:
         blocked.set()
         downloads.close()
+
+
+def test_cancel_stops_running_task_and_skips_queued_task(tmp_path: Path) -> None:
+    started = threading.Event()
+    stopped = threading.Event()
+    calls = []
+
+    def handler(source_id, output_path, progress, *, cancel_event):
+        calls.append(source_id)
+        started.set()
+        if cancel_event.wait(3):
+            stopped.set()
+        return {}
+
+    queue = DownloadQueue(handler, workers=1, state_path=tmp_path / "queue.json")
+    try:
+        first, _ = queue.enqueue("111", tmp_path)
+        assert started.wait(2)
+        second, _ = queue.enqueue("222", tmp_path)
+        assert queue.cancel(second["id"])
+        assert queue.cancel(first["id"])
+        assert stopped.wait(2)
+    finally:
+        queue.close()
+    assert calls == ["111"]
+    assert queue.snapshot()["items"] == []
+    assert not queue.cancel(first["id"])

@@ -64,8 +64,12 @@ class SeriesUpdateChecker:
         except ValueError:
             return None
 
+    @staticmethod
+    def _subscribed(series: dict[str, Any]) -> bool:
+        return bool(series.get("isSourceSeries") and series.get("updateSupported") and series.get("autoUpdateEnabled"))
+
     def is_due(self, series: dict[str, Any], current_time: datetime | None = None) -> bool:
-        if not series.get("updateSupported") or not series.get("autoUpdateEnabled"):
+        if not self._subscribed(series):
             return False
         last_checked = self._parse_timestamp(series.get("lastCheckedAt"))
         if last_checked is None:
@@ -165,10 +169,10 @@ class SeriesUpdateChecker:
 
     def check_all(self, *, publish: bool = False) -> list[dict[str, Any]]:
         """Force one check for every eligible series, used once per app startup."""
-        eligible = [
-            series for series in self.database.list_library_series()
-            if series.get("updateSupported") and series.get("autoUpdateEnabled")
-        ]
+        eligible = [series for series in self.database.list_library_series() if self._subscribed(series)]
+        if publish:
+            with self._lock:
+                self._startup_status["eligibleCount"] = len(eligible)
         results: list[dict[str, Any]] = []
         if not eligible or self._closing.is_set():
             return results
@@ -195,6 +199,16 @@ class SeriesUpdateChecker:
     def _enqueue_new_items(self, result: dict[str, Any]) -> None:
         if not result.get("newItems"):
             return
+        series = result["series"]
+        summary = {
+            "seriesId": series["id"], "displayName": series["displayName"],
+            "newCount": result["newCount"], "items": result["newItems"], "tasks": [], "error": "",
+        }
+        # Publish the chapter list before queue preparation can block on storage.
+        with self._lock:
+            updates = self._startup_status["updates"]
+            updates[:] = [item for item in updates if item["seriesId"] != series["id"]]
+            updates.append(summary)
         try:
             result["updateTasks"] = self.enqueue_updates(result) if self.enqueue_updates else []
         except Exception as exc:
@@ -206,17 +220,7 @@ class SeriesUpdateChecker:
                 self._tracked_tasks[result["series"]["id"]] = result["updateTasks"]
 
         with self._lock:
-            series = result["series"]
-            updates = self._startup_status["updates"]
-            updates[:] = [item for item in updates if item["seriesId"] != series["id"]]
-            updates.insert(0, {
-                "seriesId": series["id"],
-                "displayName": series["displayName"],
-                "newCount": result["newCount"],
-                "items": result["newItems"],
-                "tasks": result.get("updateTasks", []),
-                "error": result.get("updateError", ""),
-            })
+            summary.update(tasks=result.get("updateTasks", []), error=result.get("updateError", ""))
 
     def _poll_task_results(self) -> None:
         if self.task_status is None:
@@ -276,31 +280,12 @@ class SeriesUpdateChecker:
         return worker is None or not worker.is_alive()
 
     def _daily_refresh(self, today: str) -> None:
-        series = self.database.list_library_series()
-        eligible = [item for item in series if item.get("updateSupported") and item.get("autoUpdateEnabled")]
-        covered = {str(item["sourceSeriesId"]) for item in eligible}
-        remaining: dict[str, list[dict[str, Any]]] = {}
-        for comic in self.database.list_comics():
-            source = comic.get("seriesId") or comic.get("sourceId")
-            if source and str(source) not in covered:
-                remaining.setdefault(str(source), []).append(comic)
         with self._lock:
             self._startup_status.update(
                 state="checking", startedAt=now_iso(), completedAt=None, updates=[],
-                eligibleCount=len(eligible) + len(remaining), checkedCount=0, failedCount=0,
+                eligibleCount=0, checkedCount=0, failedCount=0,
             )
         self.check_all(publish=True)
-        for source, members in remaining.items():
-            if self._closing.is_set():
-                return
-            try:
-                manifest = self.provider.inspect_series(source, fresh=True, background=True)
-                self._refresh_members(source, members, manifest)
-                counter = "checkedCount"
-            except Exception:
-                counter = "failedCount"
-            with self._lock:
-                self._startup_status[counter] += 1
         if self._closing.is_set():
             return
         with self._lock:

@@ -402,7 +402,7 @@ def test_remove_comic_from_shelf_preserves_local_storage(tmp_path: Path) -> None
         assert (root / "1.jpg").is_file()
 
 
-def test_dissolve_series_can_delete_all_comics_and_local_storage(tmp_path: Path) -> None:
+def test_delete_source_series_can_delete_all_comics_and_local_storage(tmp_path: Path) -> None:
     roots = [tmp_path / "downloads" / f"JM{source}" / f"第 {index} 本" for index, source in enumerate((111111, 222222), 1)]
     for root in roots:
         root.mkdir(parents=True)
@@ -419,7 +419,7 @@ def test_dissolve_series_can_delete_all_comics_and_local_storage(tmp_path: Path)
         series = client.post(
             "/api/library-series",
             headers=HEADERS,
-            json={"comicIds": [comic["id"] for comic in comics]},
+            json={"kind":"source", "comicIds": [comic["id"] for comic in comics]},
         ).json()
 
         deleted = client.delete(
@@ -500,7 +500,7 @@ def test_batch_delete_restores_all_roots_when_staging_fails(
         series = client.post(
             "/api/library-series",
             headers=HEADERS,
-            json={"comicIds": [comic["id"] for comic in comics]},
+            json={"kind":"source", "comicIds": [comic["id"] for comic in comics]},
         ).json()
         original_replace = Path.replace
         staged_count = 0
@@ -1565,3 +1565,37 @@ def test_non_h_mode_and_overrides_survive_restart(tmp_path: Path) -> None:
         assert settings["contentRatings"] == {"jm:123": "safe"}
         client.put("/api/content-rating", json={"key": "jm:123", "rating": "auto"}).raise_for_status()
         assert client.get("/api/settings").json()["contentRatings"] == {}
+
+
+def test_custom_series_keeps_subscription_and_files_even_for_legacy_delete(tmp_path: Path) -> None:
+    with TestClient(create_app(tmp_path / "data"), headers=HEADERS) as client:
+        books = []
+        for i in range(3):
+            root = tmp_path / f"volume-{i}"
+            root.mkdir()
+            (root / "001.jpg").write_bytes(b"original")
+            source = str(9900+i)
+            books.append(client.post("/api/comics", json={
+                "title": f"book-{i}", "sourceId":source, "seriesId":source,
+                "rootPath":str(root), "pageCount":4, "sourceStatus":"matched"
+            }).json()["id"])
+        client.put(f"/api/comics/{books[1]}/progress", json={"page":2})
+        before = client.get(f"/api/comics/{books[1]}").json()
+        subs = client.get("/api/library-series").json()
+        assert len(subs) == 3
+        group = client.post("/api/library-series", json={"comicIds":books[:2], "name":" 自选 "}).json()
+        assert group["displayName"] == "自选"
+        url = "/api/library-series/" + group["id"]
+        assert client.patch(url, json={"comicIds":[books[1]], "name":"wrong"}).is_error
+        assert client.post("/api/library-series", json={"comicIds":books[1:]}).is_error
+        assert client.patch("/api/library-series/"+subs[0]["id"], json={"name":"wrong"}).is_error
+        changed = client.patch(url,json={"name":"新名字", "comicIds":books[::-1]}).json()
+        assert changed["displayName"] == "新名字" and changed["memberIds"] == books[::-1]
+        assert {c["id"] for c in client.get("/api/comics", params={"search": "新名字"}).json()} == set(books)
+        assert client.patch(url,json={"name":"单独改名"}).json()["memberIds"] == books[::-1]
+        assert client.delete(url+"?deleteComics=true").json()["deletedCount"] == 0
+        assert len(client.get("/api/comics").json()) == 3
+        assert client.get(f"/api/comics/{books[1]}").json()["progressPage"] == before["progressPage"] == 2
+        assert {s["id"] for s in client.get("/api/library-series").json()} == {s["id"] for s in subs}
+        for i in range(3):
+            assert (tmp_path / f"volume-{i}/001.jpg").read_bytes() == b"original"

@@ -204,11 +204,15 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             "librarySeriesItems": library_series_items,
         }
 
-    def run_queued_download(source_id: str, output_path: Path, progress: ProgressCallback) -> dict[str, Any]:
+    def run_queued_download(
+        source_id: str, output_path: Path, progress: ProgressCallback, *, cancel_event: threading.Event,
+    ) -> dict[str, Any]:
         imported_items = 0
 
         def import_finished_chapter(item: dict[str, Any]) -> None:
             nonlocal imported_items
+            if cancel_event.is_set():
+                raise RuntimeError('下载已取消')
             if downloads.closing:
                 raise RuntimeError("JmShelf 已关闭，任务未执行入库")
             import_download_result({"items": [item]}, "download")
@@ -216,7 +220,10 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             progress({"importedItems": imported_items})
 
         keyword_args: dict[str, Any] = {"progress": progress}
-        if "on_chapter_complete" in inspect.signature(provider.download).parameters:
+        parameters = inspect.signature(provider.download).parameters
+        if "cancel_event" in parameters:
+            keyword_args["cancel_event"] = cancel_event
+        if "on_chapter_complete" in parameters:
             keyword_args["on_chapter_complete"] = import_finished_chapter
         result = provider.download(source_id, output_path, **keyword_args)
         if downloads.closing:
@@ -1827,7 +1834,12 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         return database.create_library_series(
             payload.get("comicIds", []),
             kind=kind,
+            name=payload.get("name", ""),
         )
+
+    @app.patch("/api/library-series/{series_id}")
+    def update_custom_series(series_id: str, payload: dict[str, Any] = Body(default_factory=dict)):
+        return database.update_custom_series(series_id, payload.get("name"), payload.get("comicIds"))
 
     @app.post("/api/library-series/{series_id}/refresh", status_code=202)
     async def refresh_library_series(series_id: str):
@@ -1848,7 +1860,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         series = database.get_library_series(series_id)
         if not series:
             raise _error(404, "未找到系列")
-        if delete_comics:
+        if delete_comics and series["kind"] == "source":
             return {**delete_comics_with_storage(series["members"], background_tasks), "seriesDeleted": True}
         if not database.delete_library_series(series_id):
             raise _error(404, "未找到系列")
@@ -1974,6 +1986,10 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         output_base = Path(payload.get("outputPath") or configured_path or resolved_data / "downloads").resolve()
         task, created = downloads.enqueue(source_id, output_base, str(payload.get("title") or ""))
         return {"task": task, "created": created}
+
+    @app.post("/api/downloads/{task_id}/cancel")
+    def cancel_download(task_id: str):
+        return {"cancelled": downloads.cancel(task_id)}
 
     @app.post("/api/downloads/dismiss")
     def dismiss_downloads(task_ids: list[str] = Body(...)):

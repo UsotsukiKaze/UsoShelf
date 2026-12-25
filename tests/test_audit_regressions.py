@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from Crypto.PublicKey import ECC
 from fastapi.testclient import TestClient
+from packaging.version import Version
 
 from jmshelf.app_updates import AppUpdateManager
 from jmshelf.db import LibraryDatabase
@@ -406,6 +407,6 @@ def test_windows_fixed_and_string_versions_match_project() -> None:
     root = Path(__file__).parents[1]
     version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     resource = (root / "packaging" / "version-info.txt").read_text(encoding="utf-8")
-    numeric = tuple(map(int, version.split("."))) + (0,)
+    numeric = Version(version).release + (0,)
     assert f"filevers={numeric}" in resource and f"prodvers={numeric}" in resource
     assert f"u'FileVersion', u'{version}'" in resource

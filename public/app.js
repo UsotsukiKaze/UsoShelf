@@ -224,7 +224,7 @@ function visibleComic(comic) {
 
 function renderRating(comic) {
   const select = $('#detail-rating');
-  select.options[0].textContent = hasNonHTag(comic) ? '自动 · 非 H' : '自动 · 未检测到非 H';
+  select.options[0].textContent = hasNonHTag(comic) ? '自动 · 非 H' : 'R18';
   select.value = state.settings.contentRatings?.[ratingKey(comic)] || 'auto';
 }
 
@@ -296,7 +296,8 @@ function renderRecent() {
 }
 
 async function loadPicks() {
-  if (!state.libraryCheck || ['waiting', 'checking'].includes(state.libraryCheck.state) || homeUpdates().length) return;
+  if (!state.libraryCheck || homeUpdates().length) return;
+  if (['waiting', 'checking'].includes(state.libraryCheck.state) && recentBooks().length) return;
   if (state.pickLoading) return;
   if (Date.now() - (state.picksAt || 0) < 15 * 60_000) {
     renderFeature();
@@ -344,18 +345,19 @@ function renderFeature() {
     return;
   }
   const snapshot = state.libraryCheck;
-  if (!snapshot || ['waiting', 'checking'].includes(snapshot.state)) {
+  const checking = !snapshot || ['waiting', 'checking'].includes(snapshot.state);
+  if (checking && !recentBooks().length && !state.picks.some(visibleComic)) {
     $('#home-section h1').textContent = '书架动态';
     const done = (snapshot?.checkedCount || 0) + (snapshot?.failedCount || 0);
     $('#home-period').textContent = snapshot?.eligibleCount ? done + ' / ' + snapshot.eligibleCount : '';
-    $('#home-feature').innerHTML = '<div class="home-empty">正在检查书架更新…</div>';
+    $('#home-feature').innerHTML = '<div class="home-empty">正在检查禁漫书库…</div>';
     return;
   }
   const ranked = state.picks.filter(visibleComic).slice(0, 8);
   const items = ranked.length ? ranked : recentBooks();
   $('#home-section h1').textContent = !ranked.length && items.length ? '继续阅读' : '近期推荐';
   const feature = $('#home-feature');
-  $('#home-period').textContent = ranked.length ? state.pickLabel
+  $('#home-period').textContent = checking ? '正在检查禁漫书库…' : ranked.length ? state.pickLabel
     : state.pickLoading ? '正在加载推荐…' : state.pickError || '';
   if (!items.length) {
     const message = state.pickLoading ? '正在读取近期推荐…' : state.pickError || (state.settings.sanityMode ? '近期推荐中暂无已标记非 H 的作品' : '暂时没有近期推荐');
@@ -478,7 +480,8 @@ async function activateNativeShell() {
 }
 
 if (new URLSearchParams(window.location.search).get('desktop') === '1') {
-  document.body.classList.add('native-window');
+  document.body.classList.add('native-window', 'launch-focus');
+  window.addEventListener('keydown', () => document.body.classList.remove('launch-focus'), { once: true });
 }
 window.addEventListener('pywebviewready', activateNativeShell);
 
@@ -727,7 +730,73 @@ function closeModal(id, result = false) {
   modalCloseTimers.set(id, setTimeout(finish, 170));
 }
 
-function requestConfirmation({ title, message, confirmLabel = '确认', confirmTone = 'danger', alternativeLabel = '', wide = false }) {
+const deleteHandle = $('#delete-handle');
+const deleteTrack = $('.delete-track');
+const deleteRest = 22;
+let deleteDrag = null;
+
+function setDeletePosition(value) {
+  const position = Math.max(0, Math.min(100, value));
+  const intent = position >= 95 ? 'delete' : position <= 5 ? 'cancel' : 'waiting';
+  deleteTrack.style.setProperty('--slide', position + '%');
+  deleteTrack.dataset.intent = intent;
+  const symbol = { cancel: 'close', delete: 'trash', waiting: 'arrow-right' }[intent];
+  deleteHandle.firstElementChild.className = 'icon icon-' + symbol;
+  deleteHandle.setAttribute('aria-valuenow', Math.round(position));
+  deleteHandle.setAttribute('aria-valuetext', { delete: deleteTrack.dataset.slideResult === 'unlink' ? '解散' : '删除', cancel: '取消', waiting: '待确认' }[intent]);
+}
+
+function resetDeleteSlider() {
+  deleteDrag = null;
+  deleteTrack.classList.remove('dragging');
+  setDeletePosition(deleteRest);
+}
+
+function finishDeleteSlide() {
+  const intent = deleteTrack.dataset.intent;
+  if (intent === 'waiting') return resetDeleteSlider();
+  deleteDrag = null;
+  deleteTrack.classList.remove('dragging');
+  setDeletePosition(intent === 'delete' ? 100 : 0);
+  closeModal('confirm-dialog', intent === 'delete' ? deleteTrack.dataset.slideResult : false);
+}
+
+deleteHandle.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary || deleteDrag) return;
+  if (deleteTrack.dataset.intent !== 'waiting') resetDeleteSlider();
+  deleteHandle.setPointerCapture(event.pointerId);
+  deleteDrag = {
+    id: event.pointerId, x: event.clientX, start: Number(deleteHandle.getAttribute('aria-valuenow')),
+    travel: deleteHandle.parentElement.clientWidth
+  };
+  deleteTrack.classList.add('dragging');
+});
+
+deleteHandle.addEventListener('pointermove', event => {
+  if (deleteDrag?.id !== event.pointerId) return;
+  setDeletePosition(deleteDrag.start + (event.clientX - deleteDrag.x) * 100 / deleteDrag.travel);
+});
+deleteHandle.addEventListener('pointerup', event => {
+  if (deleteDrag?.id === event.pointerId) finishDeleteSlide();
+});
+for (const type of ['pointercancel', 'lostpointercapture']) {
+  deleteHandle.addEventListener(type, event => {
+    if (deleteDrag?.id === event.pointerId) resetDeleteSlider();
+  });
+}
+deleteHandle.addEventListener('keydown', event => {
+  if (deleteDrag || event.repeat) return;
+  if (['ArrowLeft', 'Home'].includes(event.key)) setDeletePosition(0);
+  else if (['ArrowRight', 'End'].includes(event.key)) setDeletePosition(100);
+  else if (['Enter', ' '].includes(event.key)) finishDeleteSlide();
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+});
+deleteHandle.addEventListener('blur', resetDeleteSlider);
+$('#delete-keep').addEventListener('click', () => closeModal('confirm-dialog', true));
+
+function requestConfirmation({ title, message, confirmLabel = '确认', confirmTone = 'danger', keepLabel = '', dissolve = false }) {
   if (state.confirmResolve) {
     const previousResolve = state.confirmResolve;
     state.confirmResolve = null;
@@ -736,15 +805,22 @@ function requestConfirmation({ title, message, confirmLabel = '确认', confirmT
   $('#confirm-title').textContent = title;
   $('#confirm-message').textContent = message;
   const accept = $('#confirm-accept');
-  const alternative = $('#confirm-alternative');
-  $('.confirm-card').classList.toggle('is-wide', wide);
   accept.querySelector('span:last-child').textContent = confirmLabel;
   accept.classList.toggle('danger', confirmTone === 'danger');
   accept.classList.toggle('primary', confirmTone === 'primary');
-  alternative.classList.toggle('hidden', !alternativeLabel);
-  alternative.querySelector('span:last-child').textContent = alternativeLabel || '删除全部';
+  const useSlider = Boolean(keepLabel || dissolve);
+  const verb = dissolve ? '解散' : '删除';
+  deleteTrack.dataset.slideResult = dissolve ? 'unlink' : 'delete';
+  $('.delete-hint', deleteTrack).textContent = '滑动' + verb;
+  deleteHandle.setAttribute('aria-label', '左滑取消，右滑到底' + verb);
+  deleteHandle.title = '左滑取消，右滑' + verb + '。键盘方向键选择，回车确认';
+  $('#delete-slider').classList.toggle('hidden', !useSlider);
+  $('.confirm-card .modal-footer').classList.toggle('hidden', useSlider);
+  $('#delete-keep').classList.toggle('hidden', !keepLabel);
+  $('#delete-keep').textContent = keepLabel;
+  resetDeleteSlider();
   openModal('confirm-dialog');
-  setTimeout(() => accept.focus(), 30);
+  if (!useSlider) accept.focus();
   return new Promise((resolve) => { state.confirmResolve = resolve; });
 }
 
@@ -1757,6 +1833,7 @@ function seriesStateSignature(seriesItems) {
   return JSON.stringify(seriesItems.map((series) => [
     series.id,
     series.kind,
+    series.displayName,
     series.memberIds,
     series.updateAvailableCount,
     series.lastCheckedAt,
@@ -1772,7 +1849,7 @@ async function loadSeries({ onlyIfChanged = false } = {}) {
     if (!members.length) return [];
     const memberIds = members.map(member => member.id);
     return [{ ...series, members, memberIds,
-      displayName: members.length === series.members.length ? series.displayName : members[0].displayName,
+      displayName: series.customName || (members.length === series.members.length ? series.displayName : members[0].displayName),
       resumeComicId: memberIds.includes(series.resumeComicId) ? series.resumeComicId : null }];
   }) : nextSeries;
   if (!onlyIfChanged || seriesStateSignature(nextSeries) !== previousSignature) renderLibrary();
@@ -1865,7 +1942,11 @@ function renderDownloadQueue() {
   const list = $('#download-queue-list');
   const existing = new Map($$('[data-download-task]', list).map((item) => [item.dataset.downloadTask, item]));
   const visibleIds = new Set(items.map((task) => task.id));
-  existing.forEach((item, taskId) => { if (!visibleIds.has(taskId)) item.remove(); });
+  existing.forEach((item, taskId) => {
+    if (visibleIds.has(taskId)) return;
+    if (items.length && item.contains(document.activeElement)) $('#queue-toggle').focus({ preventScroll: true });
+    item.remove();
+  });
   $('.download-queue-empty', list)?.remove();
   items.forEach((task, index) => {
     const statusIcon = task.status === 'failed' ? 'close' : task.status === 'queued' ? 'list' : 'download';
@@ -1877,7 +1958,7 @@ function renderDownloadQueue() {
       item.className = 'download-queue-item';
       item.innerHTML = `<span class="download-task-icon"></span>
         <span class="download-task-body"><strong></strong><small></small><span class="download-progress"><i></i></span></span>
-        <span class="download-task-tail"><b></b><button type="button" class="download-retry hidden" data-action="retry-download" aria-label="重试下载" title="重试">${icon('refresh')}</button><button type="button" class="download-retry download-dismiss hidden" data-action="dismiss-download" aria-label="移除失败任务" title="移除任务">${icon('close')}</button></span>`;
+        <span class="download-task-tail"><b></b><button type="button" class="download-cancel download-retry hidden" data-action="cancel-download" aria-label="取消下载" title="取消下载">${icon('close')}</button><button type="button" class="download-retry hidden" data-action="retry-download" aria-label="重试下载" title="重试">${icon('refresh')}</button><button type="button" class="download-retry download-dismiss hidden" data-action="dismiss-download" aria-label="移除失败任务" title="移除任务">${icon('close')}</button></span>`;
     }
     item.style.setProperty('--reveal-index', index);
     item.className = `download-queue-item is-${task.status}`;
@@ -1894,7 +1975,10 @@ function renderDownloadQueue() {
     detail.title = task.error || statusLabel;
     $('.download-progress i', item).style.width = `${Number(task.progress || 0)}%`;
     $('.download-task-tail b', item).textContent = `${Number(task.progress || 0)}%`;
-    $$('.download-retry', item).forEach((button) => button.classList.toggle('hidden', task.status !== 'failed'));
+    const cancel = $('.download-cancel', item);
+    cancel.classList.toggle('hidden', task.status === 'failed');
+    cancel.disabled = Boolean(task.cancelRequested);
+    $$('.download-retry:not(.download-cancel)', item).forEach((button) => button.classList.toggle('hidden', task.status !== 'failed'));
     if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
   });
   if (!items.length) {
@@ -2714,24 +2798,22 @@ async function rematchComic() {
 async function removeComic(comic = state.activeComic) {
   if (!comic) return;
   const decision = await requestConfirmation({
-    title: '移出这部本子？',
-    message: `可以只将「${comic.displayName}」移出书架并保留本地图片；也可以同时永久删除图片文件。`,
-    confirmLabel: '仅移出书架',
-    confirmTone: 'primary',
-    alternativeLabel: '删除本子与文件'
+    title: '删除这部作品？',
+    message: `右滑将永久删除「${comic.displayName}」和本地文件。左滑取消。`,
+    keepLabel: '仅移出书架'
   });
   if (!decision) return;
-  const deleteFiles = decision === 'alternative';
+  const deleteFiles = decision === 'delete';
   try {
     await api(`/api/comics/${comic.id}?deleteFiles=${deleteFiles}`, { method: 'DELETE' });
     if (state.activeComic?.id === comic.id) closeDetail();
     await Promise.all([loadLibrary(), loadCollections(), loadSeries()]);
-    toast(deleteFiles ? '已移出书架，后台清理本地文件' : '已移出书架，本地文件保持不变');
+    toast(deleteFiles ? '已删除' : '已移出书架');
   } catch (error) { toast(error.message, 'error'); }
 }
 
 function readerSeriesForComic(comic) {
-  return comic ? state.series.find((series) => series.memberIds.includes(comic.id)) || null : null;
+  return comic ? state.series.find(series=>series.kind==='custom' && series.memberIds.includes(comic.id)) || state.series.find((series) => series.memberIds.includes(comic.id)) || null : null;
 }
 
 function readerChapterState() {
@@ -3480,85 +3562,207 @@ function panicHideApp() {
     .finally(() => setTimeout(() => { panicHideInFlight = false; }, 450));
 }
 
+let editingSeries = null
+let seriesMembersLocked = false
+let seriesById = new Map()
+
+function seriesThumb(comic) {
+  const src = comic.coverPath ? comicCoverUrl(comic) : comic.sourceId ? '/media/source-cover/' + encodeURIComponent(comic.sourceId) : ''
+  return '<span class="series-mini-cover">' + (src ? '<img loading="lazy" decoding="async" alt="" src="' + escapeHtml(src) + '">' : icon('book')) + '</span>'
+}
+
+function renderSeriesCandidates() {
+  const term = $('#series-search').value.trim().normalize('NFKC').toLowerCase()
+  const rows = state.seriesCandidateComics.filter(c => !term ||
+    [c.displayName,c.title,...(c.authors || []),'JM'+(c.sourceId || '')].join(' ').normalize('NFKC').toLowerCase().includes(term))
+  $('#series-available').textContent = rows.length + ' 本'
+  $('#series-match-count').textContent = rows.length
+  $('#series-candidate-list').innerHTML = rows.map(c => {
+    const meta = [c.sourceId && 'JM'+c.sourceId, c.authors?.join(' / '), c.pageCount && c.pageCount+' 页'].filter(Boolean).join(' · ')
+    return `<button type="button" class="series-candidate" data-action="select-series-comic" data-comic-id="${escapeHtml(c.id)}" title="${escapeHtml(c.displayName)}">
+      ${seriesThumb(c)}<span><strong>${escapeHtml(c.displayName)}</strong><small>${escapeHtml(meta || '单行本')}</small></span><b></b>
+    </button>`
+  }).join('') || '<p class="series-empty">'+(term ? '没有匹配的单行本' : '暂无可选单行本')+'</p>'
+  $('#series-candidate-list').scrollTop = 0
+  markSeriesSelection()
+}
+
+function markSeriesSelection() {
+  const places = new Map(state.seriesSelection.map((id,i)=>[id,i+1]))
+  for (const button of $$('#series-candidate-list button')) {
+    const place = places.get(button.dataset.comicId)
+    if (button.dataset.place === String(place || 0)) continue
+    button.dataset.place = place || 0
+    button.setAttribute('aria-pressed',String(!!place))
+    button.classList.toggle('is-selected',!!place)
+    $('b',button).innerHTML = place || icon('plus')
+  }
+}
+
 function renderSeriesBuilder() {
-  const selectedSet = new Set(state.seriesSelection);
-  const byId = new Map(state.seriesCandidateComics.map((comic) => [comic.id, comic]));
-  $('#series-selected-count').textContent = `${state.seriesSelection.length} 本`;
-  $('#series-selected-list').innerHTML = state.seriesSelection.length
-    ? state.seriesSelection.map((comicId, index) => {
-      const comic = byId.get(comicId);
-      if (!comic) return '';
-      return `<div class="series-selected-item" style="--reveal-index:${index}">
-        <span class="series-order">${index + 1}</span>
-        <span class="series-mini-cover">${comic.coverPath ? `<img src="${comicCoverUrl(comic)}" alt="">` : ''}</span>
-        <strong>${escapeHtml(comic.displayName)}</strong>
+  const count = state.seriesSelection.length
+  $('#series-selected-count').textContent = count
+  $('#series-summary').textContent = seriesMembersLocked ? '当前仅可改名' : count < 2 ? '还需选择 ' + (2-count) + ' 本' : '已选 ' + count + ' 本'
+  $('#series-name').placeholder = seriesById.get(state.seriesSelection[0])?.seriesTitle || seriesById.get(state.seriesSelection[0])?.displayName || '留空时使用第一本的名称'
+  $('#series-builder-form button[type="submit"]').disabled = !seriesMembersLocked && count<2
+  markSeriesSelection()
+  $('#series-selected-list').innerHTML = state.seriesSelection.map((id,i)=>{
+    const comic=seriesById.get(id)
+    if (!comic) return ''
+    return `<div class="series-order-slot" data-member="${escapeHtml(id)}">
+      <button type="button" class="series-remove" data-action="remove-series-selection" data-comic-id="${escapeHtml(id)}" aria-label="移出系列" title="移出系列">${icon('trash')}<span>移出</span></button>
+      <div class="series-selected-item">
+        <span class="series-order">${i+1}</span>${seriesThumb(comic)}
+        <strong title="${escapeHtml(comic.displayName)}">${escapeHtml(comic.displayName)}</strong>
         <span class="series-order-actions">
-          <button type="button" data-action="move-series-selection" data-comic-id="${comic.id}" data-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="上移">${icon('arrow-up')}</button>
-          <button type="button" data-action="move-series-selection" data-comic-id="${comic.id}" data-direction="1" ${index === state.seriesSelection.length - 1 ? 'disabled' : ''} aria-label="下移">${icon('arrow-down')}</button>
-          <button type="button" data-action="remove-series-selection" data-comic-id="${comic.id}" aria-label="移除">${icon('close')}</button>
+          <button type="button" class="series-grip" aria-label="拖动排序，或按上下方向键" title="拖动排序">${icon('menu')}</button>
         </span>
-      </div>`;
-    }).join('')
-    : '<p class="series-empty">按顺序从下方选择本子</p>';
-  $('#series-candidate-list').innerHTML = state.seriesCandidateComics.length
-    ? state.seriesCandidateComics.map((comic, index) => `<button type="button" class="series-candidate ${selectedSet.has(comic.id) ? 'is-selected' : ''}" data-action="select-series-comic" data-comic-id="${comic.id}" style="--reveal-index:${index}" ${selectedSet.has(comic.id) ? 'disabled' : ''}>
-      <span class="series-mini-cover">${comic.coverPath ? `<img src="${comicCoverUrl(comic)}" alt="">` : ''}</span>
-      <span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页</small></span>
-      <b>${selectedSet.has(comic.id) ? state.seriesSelection.indexOf(comic.id) + 1 : icon('plus')}</b>
-    </button>`).join('')
-    : '<p class="series-empty">没有可加入系列的独立本子</p>';
-  $('#series-builder-form button[type="submit"]').disabled = state.seriesSelection.length < 2;
+      </div></div>`
+  }).join('') || '<p class="series-empty">选中后，可在这里调整顺序</p>'
 }
 
-async function openSeriesBuilder(preselectedComicId = null) {
-  const button = $('#add-series');
-  setBusy(button, true, '载入中…');
+function seriesPane(pane) {
+  $('#series-builder-form').dataset.pane = pane
+  for (const button of $$('.series-tabs button')) button.setAttribute('aria-pressed',String(button.dataset.pane===pane))
+}
+for (const button of $$('.series-tabs button')) button.addEventListener('click',()=>seriesPane(button.dataset.pane))
+$('#series-search').addEventListener('input',renderSeriesCandidates)
+$('#series-search').addEventListener('keydown',event=>{if (event.key==='Enter') event.preventDefault()})
+
+async function openSeriesBuilder(preselectedComicId = null, editId = null) {
   try {
-    const allComics = await api('/api/comics');
-    const usedIds = new Set(state.series.flatMap((series) => series.memberIds));
-    state.seriesCandidateComics = allComics.filter(visibleComic).filter((comic) => !usedIds.has(comic.id));
-    state.seriesSelection = preselectedComicId && state.seriesCandidateComics.some((comic) => comic.id === preselectedComicId)
-      ? [preselectedComicId]
-      : [];
-    $('#series-builder-status').classList.add('hidden');
-    renderSeriesBuilder();
-    openModal('series-builder-dialog');
-  } catch (error) { toast(error.message, 'error'); }
-  finally { setBusy(button, false); }
+    const [comics, groups] = await Promise.all([api('/api/comics'),api('/api/library-series')])
+    const editing = groups.find(group=>group.id===editId)
+    if (editId && editing?.kind!=='custom') return toast('未找到自建系列','error')
+    const used = new Set(groups.filter(group=>group.id!==editId && group.displayAsSeries!==false).flatMap(group=>group.memberIds))
+    const selected = new Set(editing?.memberIds || [])
+    state.seriesCandidateComics = comics.filter(visibleComic).filter(c=>selected.has(c.id)||!used.has(c.id))
+    seriesById = new Map(state.seriesCandidateComics.map(c=>[c.id,c]))
+    editingSeries = editing || null
+    seriesMembersLocked = [...selected].some(id=>!seriesById.has(id))
+    if (seriesById.has(preselectedComicId)) selected.add(preselectedComicId)
+    state.seriesSelection = [...selected]
+    $('#series-name').value = editing?.customName || ''
+    $('#series-search').value = ''
+    $('#series-builder-title').textContent = editing ? '编辑系列' : '新建系列'
+    $('#series-builder-form button[type="submit"]').textContent = editing ? '保存修改' : '创建系列'
+    $('#series-builder-form').classList.toggle('name-only',seriesMembersLocked)
+    $('#series-builder-status').textContent = seriesMembersLocked ? '部分作品在当前分级下不可见，已保留原有成员和顺序。' : ''
+    $('#series-builder-status').classList.toggle('hidden',!seriesMembersLocked)
+    seriesPane(editing ? 'order' : 'pick')
+    renderSeriesCandidates()
+    renderSeriesBuilder()
+    $('#series-selected-list').scrollTop = 0
+    if (editing) closeModal('series-dialog')
+    openModal('series-builder-dialog')
+  } catch (error) { toast(error.message,'error') }
 }
 
-function selectSeriesComic(comicId) {
-  if (!state.seriesSelection.includes(comicId)) state.seriesSelection.push(comicId);
-  renderSeriesBuilder();
+function selectSeriesComic(id) {
+  if (state.seriesSelection.includes(id)) return removeSeriesSelection(id)
+  state.seriesSelection.push(id)
+  renderSeriesBuilder()
+  const list = $('#series-selected-list')
+  list.scrollTop = list.scrollHeight
 }
 
-function removeSeriesSelection(comicId) {
-  state.seriesSelection = state.seriesSelection.filter((id) => id !== comicId);
-  renderSeriesBuilder();
+function removeSeriesSelection(id) {
+  state.seriesSelection = state.seriesSelection.filter(item=>item!==id)
+  renderSeriesBuilder()
 }
 
-function moveSeriesSelection(comicId, direction) {
-  const index = state.seriesSelection.indexOf(comicId);
-  const target = index + Number(direction);
-  if (index < 0 || target < 0 || target >= state.seriesSelection.length) return;
-  [state.seriesSelection[index], state.seriesSelection[target]] = [state.seriesSelection[target], state.seriesSelection[index]];
-  renderSeriesBuilder();
+const orderList = $('#series-selected-list')
+let reordering = null
+
+function saveSeriesOrder(id) {
+  state.seriesSelection = [...orderList.children].map(row=>row.dataset.member)
+  renderSeriesBuilder()
+  const grip = orderList.children[state.seriesSelection.indexOf(id)]?.querySelector('.series-grip')
+  grip?.focus({preventScroll:true})
+  grip?.scrollIntoView({block:'nearest'})
 }
+
+function positionSeriesRow() {
+  const drag = reordering
+  const bounds = orderList.getBoundingClientRect()
+  const center = Math.min(bounds.bottom,Math.max(bounds.top,drag.y-drag.offset))
+  drag.row.style.transform = ''
+  const other = [...orderList.children].filter(el=>el!==drag.row)
+  const before = other.find(el=>{
+    const rect=el.getBoundingClientRect()
+    return center < rect.top + rect.height/2
+  }) || null
+  if (before!==drag.row.nextElementSibling) orderList.insertBefore(drag.row,before)
+  const rect=drag.row.getBoundingClientRect()
+  drag.row.style.transform = 'translateY('+(center-rect.top-rect.height/2)+'px)'
+  const edge=Math.min(46,bounds.height/4)
+  const speed=Math.max(-14,Math.min(14, (Math.min(0,drag.y-bounds.top-edge)+Math.max(0,drag.y-bounds.bottom+edge))*.32))
+  if (speed && !drag.frame) {
+    drag.frame=requestAnimationFrame(()=>{
+      drag.frame=0
+      const top=orderList.scrollTop
+      orderList.scrollTop+=speed
+      if(orderList.scrollTop!==top) positionSeriesRow()
+    })
+  }
+}
+
+orderList.addEventListener('pointerdown',event=>{
+  const grip=event.target.closest('.series-grip')
+  if (!grip || !event.isPrimary || event.button!==0 || reordering) return
+  event.preventDefault()
+  const row=grip.closest('.series-order-slot')
+  const rect=row.getBoundingClientRect()
+  reordering={row,pointer:event.pointerId,y:event.clientY,offset:event.clientY-rect.top-rect.height/2,frame:0}
+  orderList.setPointerCapture(event.pointerId)
+  orderList.classList.add('is-sorting')
+  row.classList.add('dragging')
+})
+orderList.addEventListener('pointermove',event=>{
+  if (event.pointerId!==reordering?.pointer) return
+  reordering.y=event.clientY
+  positionSeriesRow()
+})
+function finishSeriesDrag(event) {
+  if (!reordering || (event.pointerId!=null && event.pointerId!==reordering.pointer)) return
+  const drag=reordering
+  reordering=null
+  cancelAnimationFrame(drag.frame)
+  orderList.classList.remove('is-sorting')
+  if(orderList.hasPointerCapture(drag.pointer)) orderList.releasePointerCapture(drag.pointer)
+  if(event.type==='pointerup') saveSeriesOrder(drag.row.dataset.member)
+  else renderSeriesBuilder()
+}
+for (const type of ['pointerup','pointercancel','lostpointercapture']) orderList.addEventListener(type,finishSeriesDrag)
+window.addEventListener('blur',finishSeriesDrag)
+orderList.addEventListener('keydown',event=>{
+  if(reordering || !event.target.closest('.series-grip') || !['ArrowUp','ArrowDown'].includes(event.key)) return
+  event.preventDefault()
+  const row=event.target.closest('.series-order-slot')
+  if(event.key==='ArrowUp' && row.previousElementSibling) row.previousElementSibling.before(row)
+  if(event.key==='ArrowDown' && row.nextElementSibling) row.nextElementSibling.after(row)
+  saveSeriesOrder(row.dataset.member)
+})
+
 
 async function createSeries(event) {
-  event.preventDefault();
-  if (state.seriesSelection.length < 2) return;
-  const submit = $('#series-builder-form button[type="submit"]');
-  setBusy(submit, true, '创建中…');
+  event.preventDefault()
+  const submit = $('#series-builder-form button[type="submit"]')
+  if (submit.disabled) return
+  const editing = editingSeries
+  const body = {name:$('#series-name').value.trim()}
+  if (!seriesMembersLocked && (!editing || JSON.stringify(editing.memberIds)!==JSON.stringify(state.seriesSelection))) body.comicIds = [...state.seriesSelection]
+  setBusy(submit,true,'保存中…')
   try {
-    const created = await api('/api/library-series', { method: 'POST', body: { comicIds: state.seriesSelection } });
-    await loadSeries();
-    closeModal('series-builder-dialog');
-    toast(`系列「${created.displayName}」已创建`);
+    const result = await api('/api/library-series'+(editing ? '/'+editing.id : ''),{method:editing?'PATCH':'POST',body})
+    closeModal('series-builder-dialog')
+    await Promise.all([loadSeries(),loadCollections(),loadLibrary()])
+    if (editing) showSeries(result.id)
+    toast(editing ? '系列已更新' : '系列已创建')
   } catch (error) {
-    $('#series-builder-status').textContent = error.message;
-    $('#series-builder-status').classList.remove('hidden');
-  } finally { setBusy(submit, false); }
+    $('#series-builder-status').textContent = error.message
+    $('#series-builder-status').classList.remove('hidden')
+  } finally { setBusy(submit,false) }
 }
 
 function showSeries(seriesId, { preserveScroll = false } = {}) {
@@ -3600,6 +3804,7 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   refreshButton.classList.toggle('hidden', !series.updateSupported);
   refreshButton.dataset.seriesId = series.id;
   const refreshLabel = updateCount ? '更新 ' + updateCount + ' 话' : '检查更新';
+  refreshButton.innerHTML = icon(updateCount ? 'download' : 'refresh');
   refreshButton.title = refreshLabel;
   refreshButton.setAttribute('aria-label', refreshLabel);
   $('#series-footer').classList.remove('hidden');
@@ -3608,10 +3813,11 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   continueButton.dataset.seriesId = series.id;
   continueButton.disabled = !resume;
   continueButton.querySelector('span:last-child').textContent = resume?.lastReadAt ? '继续上次阅读' : '从第一话开始';
-  const dissolveButton = $('[data-action="dissolve-series"]');
-  dissolveButton.classList.remove('hidden');
+  $('#series-edit').classList.toggle('hidden', isSourceSeries);
+  $('#series-dissolve').classList.toggle('hidden', isSourceSeries);
+  $('.series-more').classList.toggle('hidden', !isSourceSeries);
   continueButton.classList.remove('hidden');
-  dissolveButton.querySelector('span:last-child').textContent = isSourceSeries ? '移除书库' : '解除系列';
+  $('.series-more [data-action="dissolve-series"] span:last-child').textContent = '移除书库';
   const bookList = $('#series-book-list');
   bookList.classList.toggle('is-source-series', isSourceSeries);
   if (isSourceSeries) {
@@ -3625,10 +3831,13 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
       <b>P${escapeHtml(comic.chapterIndex || index + 1)}</b><span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页${comic.lastReadAt ? ` · 读到 ${Number(comic.progressPage || 0) + 1} 页` : ''}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
     </button>`).join('')}</div>`;
   } else {
-    bookList.innerHTML = series.members.map((comic, index) => `<button type="button" class="series-book-entry" data-action="show-series-comic-detail" data-comic-id="${comic.id}" style="--reveal-index:${index}">
-      <span class="series-book-cover">${comic.coverPath ? `<img src="${comicCoverUrl(comic)}" alt="${escapeHtml(comic.displayName)} 的封面" loading="lazy" decoding="async">` : '<span class="series-book-cover-empty"></span>'}<i>${index + 1}</i></span>
-      <span class="series-book-copy"><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页</small></span>
-    </button>`).join('');
+    bookList.innerHTML = series.members.map((comic, index) => `<div class="custom-volume">
+      <button type="button" class="series-book-entry" data-action="show-series-comic-detail" data-comic-id="${comic.id}">
+        <span class="vol-number">${index+1}</span>${seriesThumb(comic)}
+        <span class="series-book-copy"><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.lastReadAt ? '读到第 '+(Number(comic.progressPage || 0)+1)+' 页 · ' : ''}${comic.pageCount || 0} 页</small></span>
+      </button>
+      <button type="button" class="icon-button" data-action="read-source-series-comic" data-comic-id="${comic.id}" aria-label="阅读第 ${index+1} 本">${icon('play')}</button>
+    </div>`).join('');
   }
   openModal('series-dialog');
   const currentList = $('.source-series-chapter-list', chapterScroll) || chapterScroll;
@@ -3647,6 +3856,7 @@ function onlineSeriesChapters(comic) {
 
 function showOnlineSeries(comic = state.activeComic) {
   if (!comic?.remoteOnline || !comic.episodeManifest?.length) return;
+  $('#series-edit').classList.add('hidden');
   const chapters = onlineSeriesChapters(comic);
   const latest = chapters.at(-1);
   closeDetail();
@@ -3714,33 +3924,40 @@ function continueSeries(seriesId) {
 async function dissolveSeries(selectedSeries = state.activeSeries) {
   const series = selectedSeries;
   if (!series) return;
+  if (series.remoteOnline) return
   closeModal('series-dialog');
-  const isSourceSeries = series.kind === 'source' || Boolean(series.isSourceSeries);
+  if (series.kind === 'custom') {
+    const confirmed = await requestConfirmation({
+      title:'解散自建系列？',
+      message:'「'+series.displayName+'」将解散。所有作品、文件和阅读进度都会保留。',
+      dissolve:true
+    })
+    if (confirmed !== 'unlink') return
+    try {
+      await api('/api/library-series/'+series.id,{method:'DELETE'})
+      state.activeSeries=null
+      const query = $('#search-input').value.trim().toLowerCase()
+      if (query && series.customName?.toLowerCase().includes(query)) $('#search-input').value = ''
+      if (state.libraryFilter==='custom') setLibraryFilter('all')
+      await Promise.all([loadLibrary(),loadCollections(),loadSeries()])
+      toast('系列已解散，作品已保留')
+    } catch (error) {toast(error.message,'error')}
+    return
+  }
+  if (series.kind !== 'source' && !series.isSourceSeries) return
   const choice = await requestConfirmation({
-    title: `${isSourceSeries ? '移除禁漫书库' : '解除系列'}「${series.displayName}」？`,
-    message: '默认只解除系列关系并保留全部本子；选择删除全部时，会永久删除书架记录和本地图片文件。',
-    confirmLabel: isSourceSeries ? '仅移除' : '仅解散',
-    confirmTone: 'primary',
-    alternativeLabel: '删除全部',
-    wide: isSourceSeries
+    title: '删除全部作品？',
+    message: `右滑将永久删除「${series.displayName}」中的 ${series.members.length} 本作品和本地文件。左滑取消。`,
+    keepLabel: '仅移除书库分组'
   });
   if (!choice) return;
-  const deleteComics = choice === 'alternative';
-  if (deleteComics) {
-    const confirmed = await requestConfirmation({
-      title: '再次确认删除全部本子？',
-      message: `即将永久删除「${series.displayName}」中的 ${series.members.length} 本及所有本地图片文件。\n此操作无法撤销。`,
-      confirmLabel: '确认删除',
-      wide: isSourceSeries
-    });
-    if (!confirmed) return;
-  }
+  const deleteComics = choice === 'delete';
   try {
     const suffix = deleteComics ? '?deleteComics=true' : '';
     await api(`/api/library-series/${series.id}${suffix}`, { method: 'DELETE' });
     state.activeSeries = null;
     await Promise.all([loadLibrary(), loadCollections(), loadSeries()]);
-    toast(deleteComics ? '系列已移出书架，后台清理本地文件' : '系列已解散，本子保持不变');
+    toast(deleteComics ? '已删除' : '系列已解散，本子保持不变');
   } catch (error) { toast(error.message, 'error'); }
 }
 
@@ -3919,11 +4136,13 @@ function showLastAppUpdateResult(update) {
 }
 
 async function checkAppUpdate({ silent = false } = {}) {
+  if (['checking','downloading','applying'].includes(state.appUpdate.state)) return
   const previousAvailable = Boolean(state.appUpdate?.available);
   state.appUpdate = { ...state.appUpdate, state: 'checking', error: null };
   renderAppUpdate();
   try {
     state.appUpdate = await api('/api/app/update/check', { method: 'POST' });
+    if (['downloading','checking'].includes(state.appUpdate.state)) return handleUpdateProgress(state.appUpdate)
     renderAppUpdate();
     showLastAppUpdateResult(state.appUpdate);
     if (state.appUpdate.available && !previousAvailable) {
@@ -3947,30 +4166,37 @@ async function checkAppUpdate({ silent = false } = {}) {
   }
 }
 
+// Issue one request at a time, including when a cached download is already ready.
+function handleUpdateProgress(update) {
+  state.appUpdate = update
+  renderAppUpdate()
+  clearTimeout(state.appUpdatePoll)
+  state.appUpdatePoll = null
+  if (update.state === 'downloading' || update.state === 'checking') {
+    state.appUpdatePoll = setTimeout(pollAppUpdate, 700)
+  } else {
+    if (update.state === 'ready') toast('更新文件已校验完成，可以重启更新')
+    if (update.state === 'error') toast(update.error, 'error', 6000)
+  }
+}
+
 async function pollAppUpdate() {
   try {
-    state.appUpdate = await api('/api/app/update');
-    renderAppUpdate();
-    if (!['downloading'].includes(state.appUpdate.state)) {
-      clearInterval(state.appUpdatePoll);
-      state.appUpdatePoll = null;
-      if (state.appUpdate.state === 'ready') toast('更新文件已校验完成，可以重启更新');
-      if (state.appUpdate.state === 'error') toast(state.appUpdate.error, 'error', 6000);
-    }
+    handleUpdateProgress(await api('/api/app/update'))
   } catch (error) {
-    clearInterval(state.appUpdatePoll);
-    state.appUpdatePoll = null;
-    toast(error.message, 'error');
+    handleUpdateProgress({...state.appUpdate, state:'error', error:error.message})
   }
 }
 
 async function downloadAppUpdate() {
+  if (state.appUpdate.state !== 'available') return
+  state.appUpdate = {...state.appUpdate, state:'downloading', progress:0}
+  renderAppUpdate()
   try {
-    state.appUpdate = await api('/api/app/update/download', { method: 'POST' });
-    renderAppUpdate();
-    clearInterval(state.appUpdatePoll);
-    state.appUpdatePoll = setInterval(pollAppUpdate, 700);
-  } catch (error) { toast(error.message, 'error', 6000); }
+    handleUpdateProgress(await api('/api/app/update/download', {method:'POST'}))
+  } catch (error) {
+    handleUpdateProgress({...state.appUpdate, state:'error', error:error.message})
+  }
 }
 
 async function applyAppUpdate() {
@@ -3994,9 +4220,17 @@ async function applyAppUpdate() {
 
 function homeUpdates() {
   const series = new Map(state.series.map(item => [item.id, item]));
-  return (state.libraryCheck?.updates || []).flatMap(update => {
+  const discovered = new Map((state.libraryCheck?.updates || []).map(update => [update.seriesId, update]));
+  for (const entry of series.values()) {
+    if (entry.autoUpdateEnabled && entry.updateItems?.length && !discovered.has(entry.id)) {
+      discovered.set(entry.id, {
+        seriesId: entry.id, items: entry.updateItems, newCount: entry.updateItems.length, error: entry.updateError
+      });
+    }
+  }
+  return [...discovered.values()].flatMap(update => {
     const entry = series.get(update.seriesId);
-    if (!entry || !entry.members.length || !entry.members.every(visibleComic)) return [];
+    if (!entry || !(entry.kind === 'source' || entry.isSourceSeries) || !entry.members.length || !entry.members.every(visibleComic)) return [];
     return [{ ...update, entry }];
   });
 }
@@ -4069,41 +4303,37 @@ function startupTask(task) {
   return state.libraryCheck?.updates?.some(item => item.tasks?.some(ref => ref.id === task.id));
 }
 
-async function pollLibraryCheck(onReady) {
+async function pollLibraryCheck() {
   let delay = 1500;
   try {
     const snapshot = await api('/api/library-series/startup-check');
     const previous = state.libraryCheck;
     state.libraryCheck = snapshot;
     const ready = snapshot.state === 'complete' || snapshot.state === 'updating';
-    const changed = previous?.state === 'checking' || previous?.completedAt !== snapshot.completedAt ||
-      previous?.updateCompletedCount !== snapshot.updateCompletedCount;
-    if (ready && changed) await Promise.all([loadLibrary(), loadSeries()]);
+    const changed = previous && (previous.completedAt !== snapshot.completedAt ||
+      previous.updateCompletedCount !== snapshot.updateCompletedCount);
     if (state.homeOpen) {
-      renderFeature();
-      if (ready && !homeUpdates().length && !state.picksAt && !state.pickError) loadPicks();
+      const statusOnly = previous && !ready && !homeUpdates().length && recentBooks().length;
+      if (!statusOnly) renderFeature();
+      if (!state.picksAt && !state.pickError) loadPicks();
     }
     const checked = Number(snapshot.checkedCount || 0) + Number(snapshot.failedCount || 0);
     const launchStatus = $('#launch-status');
     if (launchStatus) launchStatus.textContent = snapshot.eligibleCount && !ready
       ? `正在检查书架更新 · ${checked} / ${snapshot.eligibleCount}` : '正在检查更新…';
-    if (ready || snapshot.updates?.length || !launchStatus) {
-      onReady?.();
-      onReady = null;
-    } else {
-      delay = 350;
+    if (changed && (ready || previous.updateCompletedCount !== snapshot.updateCompletedCount)) {
+      await Promise.all([loadLibrary(), loadSeries()]);
     }
+    if (!ready) delay = snapshot.updates?.length ? 1200 : 600;
     if (ready && !snapshot.updatePendingCount) delay = 60000;
   } catch {
-    onReady?.();
-    onReady = null;
     delay = 10000;
     if (state.homeOpen && !state.libraryCheck) {
       state.libraryCheck = { state: 'unavailable' };
       loadPicks();
     }
   } finally {
-    setTimeout(() => pollLibraryCheck(onReady), delay);
+    setTimeout(pollLibraryCheck, delay);
   }
 }
 
@@ -4452,7 +4682,8 @@ function showSeriesContextMenu(event, series) {
   if (isSourceSeries && series.sourceSeriesId) {
     items.push({ label: `复制系列车牌 JM${series.sourceSeriesId}`, icon: 'copy', action: () => copyContextText(`JM${series.sourceSeriesId}`, '系列车牌已复制') });
   }
-  items.push({ label: isSourceSeries ? '移除禁漫书库' : '解除系列', icon: 'trash', danger: true, action: () => dissolveSeries(series) });
+  if (!isSourceSeries) items.splice(2, 0, {label:'编辑系列', icon:'edit', action:()=>openSeriesBuilder(null,series.id)})
+  items.push({ label: isSourceSeries ? '移除禁漫书库' : '解散系列', icon: 'trash', danger: true, action: () => dissolveSeries(series) });
   showContextMenu(items, event.clientX, event.clientY);
 }
 
@@ -4634,6 +4865,17 @@ document.addEventListener('click', async (event) => {
   if (action === 'open-startup-series') {
     showSeries(actionTarget.dataset.seriesId);
   }
+  if (action === 'cancel-download') {
+    const taskId = actionTarget.closest('[data-download-task]').dataset.downloadTask;
+    actionTarget.disabled = true;
+    try {
+      await api('/api/downloads/' + encodeURIComponent(taskId) + '/cancel', { method: 'POST' });
+      await loadDownloads({ notify: false });
+    } catch (error) {
+      actionTarget.disabled = false;
+      toast(error.message, 'error');
+    }
+  }
   if (action === 'dismiss-download') {
     const taskId = actionTarget.closest('[data-download-task]').dataset.downloadTask;
     dismissDownloads([taskId]).catch((error) => toast(error.message, 'error'));
@@ -4653,10 +4895,6 @@ document.addEventListener('click', async (event) => {
   if (action === 'toggle-book-direction') toggleReaderBookDirection();
   if (action === 'select-series-comic') selectSeriesComic(event.target.closest('[data-comic-id]').dataset.comicId);
   if (action === 'remove-series-selection') removeSeriesSelection(event.target.closest('[data-comic-id]').dataset.comicId);
-  if (action === 'move-series-selection') {
-    const target = event.target.closest('[data-comic-id]');
-    moveSeriesSelection(target.dataset.comicId, target.dataset.direction);
-  }
   if (action === 'show-series-comic-detail') {
     const comicId = event.target.closest('[data-comic-id]').dataset.comicId;
     const comic = state.activeSeries?.members.find((item) => item.id === comicId);
@@ -4669,11 +4907,11 @@ document.addEventListener('click', async (event) => {
     closeModal('series-dialog');
     if (comic) openReader(comic);
   }
+  if (action === 'edit-series') openSeriesBuilder(null,state.activeSeries?.id);
   if (action === 'dissolve-series') dissolveSeries();
   if (action === 'manage-collection') openCollectionDialog(event.target.closest('[data-collection-id]').dataset.collectionId);
   if (action === 'confirm-cancel') closeModal('confirm-dialog', false);
   if (action === 'confirm-accept') closeModal('confirm-dialog', true);
-  if (action === 'confirm-alternative') closeModal('confirm-dialog', 'alternative');
 });
 
 $('#comic-grid').addEventListener('dragstart', (event) => {
@@ -4769,7 +5007,7 @@ document.addEventListener('pointerdown', (event) => {
   if (!event.target.closest('#online-recommendation-more')) $('#online-recommendation-more').open = false;
 });
 queueAnchor.addEventListener('focusout', (event) => {
-  if (!queueAnchor.contains(event.relatedTarget)) setQueueOpen(false);
+  if (event.relatedTarget && !queueAnchor.contains(event.relatedTarget)) setQueueOpen(false);
 });
 $('#panic-ball').addEventListener('click', panicHideApp);
 $('#window-minimize').addEventListener('click', () => nativeWindowAction('minimize'));
@@ -5133,7 +5371,7 @@ const localReady = init();
 Promise.allSettled([
   localReady,
   checkAppUpdate({ silent: true }),
-  localReady.then(() => new Promise(resolve => pollLibraryCheck(resolve))),
+  localReady.then(pollLibraryCheck),
   $('.launch-mark img').decode(),
 ]).finally(() => {
   clearTimeout(launchDeadline);

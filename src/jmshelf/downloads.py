@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import queue
 import threading
@@ -33,6 +34,8 @@ class DownloadQueue:
         reserve_reader: bool = False,
     ) -> None:
         self.handler = handler
+        self._supports_cancel = "cancel_event" in inspect.signature(handler).parameters
+        self._running_events: dict[str, threading.Event] = {}
         self.retain = max(10, retain)
         self._lock = threading.RLock()
         self._pending: queue.Queue[str | None] = queue.Queue()
@@ -178,6 +181,20 @@ class DownloadQueue:
                 "queuedCount": len(queued_ids),
             }
 
+    def cancel(self, task_id: str) -> bool:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task["status"] not in self.ACTIVE_STATUSES:
+                return False
+            if task["status"] == "queued":
+                self._order.remove(task_id)
+                del self._tasks[task_id]
+            else:
+                self._running_events[task_id].set()
+                task.update(cancelRequested=True, phase="正在取消")
+            self._persist_locked()
+            return True
+
     def dismiss_finished(self, task_ids: list[str]) -> list[str]:
         dismissed = []
         with self._lock:
@@ -270,6 +287,8 @@ class DownloadQueue:
                     continue
                 task = deepcopy(item)
                 task.pop("queuePosition", None)
+                if task.get("cancelRequested"):
+                    continue
                 if task.get("status") in self.ACTIVE_STATUSES:
                     task.update({
                         "status": "failed",
@@ -339,7 +358,7 @@ class DownloadQueue:
             clean["streamReady"] = bool(clean["streamReady"])
         with self._lock:
             task = self._tasks.get(task_id)
-            if task and task["status"] == "running":
+            if task and task["status"] == "running" and not task.get("cancelRequested"):
                 task.update(clean)
                 # Image progress can arrive dozens of times per second. Keep it
                 # live in memory, but avoid rewriting the whole queue file for
@@ -381,18 +400,26 @@ class DownloadQueue:
                 source_id = task["sourceId"]
                 output_path = Path(task["outputPath"])
                 context = deepcopy(task.get("context"))
+                cancel_event = threading.Event()
+                self._running_events[task_id] = cancel_event
 
             try:
-                progress = lambda patch, current_id=task_id: self._update(current_id, patch)
-                result = (
-                    self.handler(source_id, output_path, progress, context)
-                    if context is not None
-                    else self.handler(source_id, output_path, progress)
-                )
+                def progress(patch, current_id=task_id, stop=cancel_event):
+                    if stop.is_set():
+                        raise RuntimeError("下载已取消")
+                    self._update(current_id, patch)
+
+                args = (source_id, output_path, progress)
+                if context is not None:
+                    args += (context,)
+                kwargs = {"cancel_event": cancel_event} if self._supports_cancel else {}
+                result = self.handler(*args, **kwargs)
                 if self._closing.is_set():
                     raise RuntimeError("JmShelf 已关闭，任务未执行入库")
                 comics = result.get("comics", [])
                 with self._lock:
+                    if cancel_event.is_set():
+                        continue
                     task = self._tasks[task_id]
                     task.update({
                         "status": "completed",
@@ -407,7 +434,7 @@ class DownloadQueue:
             except Exception as exc:
                 with self._lock:
                     task = self._tasks.get(task_id)
-                    if task:
+                    if task and not cancel_event.is_set():
                         task.update({
                             "status": "failed",
                             "phase": "下载失败",
@@ -415,4 +442,11 @@ class DownloadQueue:
                             "error": str(exc) or type(exc).__name__,
                         })
                         self._trim_locked()
+                        self._persist_locked()
+            finally:
+                with self._lock:
+                    self._running_events.pop(task_id, None)
+                    if cancel_event.is_set():
+                        self._order.remove(task_id)
+                        del self._tasks[task_id]
                         self._persist_locked()

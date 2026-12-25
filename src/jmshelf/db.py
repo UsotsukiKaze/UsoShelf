@@ -100,7 +100,7 @@ class LibraryDatabase:
             );
             CREATE TABLE IF NOT EXISTS library_series_members (
                 series_id TEXT NOT NULL REFERENCES library_series(id) ON DELETE CASCADE,
-                comic_id TEXT NOT NULL UNIQUE REFERENCES comics(id) ON DELETE CASCADE,
+                comic_id TEXT NOT NULL REFERENCES comics(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL,
                 PRIMARY KEY (series_id, comic_id)
             );
@@ -145,6 +145,7 @@ class LibraryDatabase:
             row["name"] for row in self.connection.execute("PRAGMA table_info(library_series)").fetchall()
         }
         extra_series_columns = {
+            "custom_name": "TEXT NOT NULL DEFAULT ''",
             "kind": "TEXT NOT NULL DEFAULT 'custom'",
             "auto_update_enabled": "INTEGER NOT NULL DEFAULT 1",
             "last_checked_at": "TEXT",
@@ -186,6 +187,24 @@ class LibraryDatabase:
         for name, definition in extra_metadata_columns.items():
             if name not in existing_metadata_columns:
                 self.connection.execute(f"ALTER TABLE online_metadata_cache ADD COLUMN {name} {definition}")
+        # Older databases allowed one membership per comic. A source subscription
+        # for a single volume must survive independent custom grouping.
+        if any(index["origin"] == "u" for index in self.connection.execute("PRAGMA index_list(library_series_members)")):
+            self.connection.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE library_series_members_v2 (
+                    series_id TEXT NOT NULL REFERENCES library_series(id) ON DELETE CASCADE,
+                    comic_id TEXT NOT NULL REFERENCES comics(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY (series_id, comic_id)
+                );
+                INSERT INTO library_series_members_v2 SELECT series_id, comic_id, position FROM library_series_members;
+                DROP TABLE library_series_members;
+                ALTER TABLE library_series_members_v2 RENAME TO library_series_members;
+                CREATE INDEX idx_library_series_members_order ON library_series_members(series_id, position);
+                COMMIT;
+            """)
+        self.connection.execute("CREATE INDEX IF NOT EXISTS idx_series_by_comic ON library_series_members(comic_id)")
         self.connection.commit()
 
     def close(self) -> None:
@@ -244,8 +263,15 @@ class LibraryDatabase:
         """
 
     def list_comics(self, search: str = "", collection_id: str | None = None) -> list[dict[str, Any]]:
-        clauses = ["(? = '' OR lower(c.title || ' ' || c.nickname || ' ' || c.authors_json || ' ' || c.tags_json || ' ' || c.works_json || ' ' || c.actors_json || ' ' || coalesce(c.source_id, '')) LIKE ?)"]
-        params: list[Any] = [search.strip(), f"%{search.strip().casefold()}%"]
+        clauses = ["1"]
+        params: list[Any] = []
+        if search.strip():
+            term = f"%{search.strip().casefold()}%"
+            clauses.append("""(lower(c.title || ' ' || c.nickname || ' ' || c.authors_json || ' ' || c.tags_json || ' ' || c.works_json || ' ' || c.actors_json || ' ' || coalesce(c.source_id, '')) LIKE ?
+                OR EXISTS (SELECT 1 FROM library_series_members m
+                  JOIN library_series s ON s.id=m.series_id
+                  WHERE m.comic_id=c.id AND lower(s.custom_name) LIKE ?))""")
+            params.extend([term, term])
         if collection_id == "unfiled":
             clauses.append("NOT EXISTS (SELECT 1 FROM comic_collections cc0 WHERE cc0.comic_id = c.id)")
         elif collection_id:
@@ -526,7 +552,8 @@ class LibraryDatabase:
                     "kind": kind,
                     "isSourceSeries": kind == "source",
                     "displayAsSeries": len(members) >= 2,
-                    "displayName": first["seriesTitle"].strip() or first["displayName"],
+                    "customName": row["custom_name"],
+                    "displayName": row["custom_name"] or first["seriesTitle"].strip() or first["displayName"],
                     "coverComicId": first["id"],
                     "memberIds": [member["id"] for member in members],
                     "members": members,
@@ -549,37 +576,68 @@ class LibraryDatabase:
         items = self.list_library_series(series_id=series_id)
         return items[0] if items else None
 
-    def create_library_series(self, comic_ids: list[str], *, kind: str = "custom") -> dict[str, Any]:
-        ordered_ids = list(dict.fromkeys(str(comic_id) for comic_id in comic_ids if comic_id))
-        clean_kind = kind if kind in {"custom", "source"} else "custom"
-        minimum_members = 1 if clean_kind == "source" else 2
-        if len(ordered_ids) < minimum_members:
-            raise ValueError("创建系列至少需要选择两本")
-        placeholders = ",".join("?" for _ in ordered_ids)
-        with self.lock:
-            existing = self.connection.execute(
-                f"SELECT id FROM comics WHERE id IN ({placeholders})",
-                ordered_ids,
-            ).fetchall()
-            if len(existing) != len(ordered_ids):
-                raise ValueError("选择中包含不存在的本子")
-            conflict = self.connection.execute(
-                f"SELECT comic_id FROM library_series_members WHERE comic_id IN ({placeholders}) LIMIT 1",
-                ordered_ids,
-            ).fetchone()
-            if conflict:
-                raise ValueError("所选本子中已有属于其他系列的条目")
+    @staticmethod
+    def _series_name(name: str) -> str:
+        if not isinstance(name, str) or len(name.strip()) > 80:
+            raise ValueError("系列名称最多 80 个字符")
+        return name.strip()
+
+    def _validate_members(self, comic_ids: list[str], kind: str, series_id: str = "") -> list[str]:
+        if not isinstance(comic_ids, list) or not all(isinstance(x, str) for x in comic_ids):
+            raise ValueError("请选择有效的本子")
+        ids = list(dict.fromkeys(x for x in comic_ids if x))
+        if len(ids) < (1 if kind == "source" else 2):
+            raise ValueError("自建系列至少需要两本")
+        marks = ",".join("?" for _ in ids)
+        count = self.connection.execute(f"SELECT count(*) FROM comics WHERE id IN ({marks})", ids).fetchone()[0]
+        if count != len(ids):
+            raise ValueError("选择中包含不存在的本子")
+        conflict = self.connection.execute(
+            f"""SELECT 1 FROM library_series_members m JOIN library_series s ON s.id=m.series_id
+                WHERE m.comic_id IN ({marks}) AND s.id != ?
+                AND (s.kind = ? OR (? = 'custom' AND EXISTS (
+                    SELECT 1 FROM library_series_members other
+                    WHERE other.series_id = s.id AND other.comic_id != m.comic_id
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM library_series_members current
+                    WHERE current.series_id = ? AND current.comic_id = m.comic_id
+                ))) LIMIT 1""",
+            [*ids, series_id, kind, kind, series_id],
+        ).fetchone()
+        if conflict:
+            raise ValueError("所选本子中已有属于其他系列的条目，请刷新后重试")
+        return ids
+
+    def _insert_members(self, series_id: str, ids: list[str]) -> None:
+        self.connection.executemany(
+            "INSERT INTO library_series_members (series_id, comic_id, position) VALUES (?, ?, ?)",
+            [(series_id, comic_id, i) for i, comic_id in enumerate(ids)],
+        )
+
+    def create_library_series(self, comic_ids: list[str], *, kind: str = "custom", name: str = "") -> dict[str, Any]:
+        kind = "source" if kind == "source" else "custom"
+        with self.lock, self.connection:
+            ids = self._validate_members(comic_ids, kind)
             series_id = str(uuid.uuid4())
-            with self.connection:
-                self.connection.execute(
-                    "INSERT INTO library_series (id, created_at, kind) VALUES (?, ?, ?)",
-                    (series_id, now_iso(), clean_kind),
-                )
-                self.connection.executemany(
-                    "INSERT INTO library_series_members (series_id, comic_id, position) VALUES (?, ?, ?)",
-                    [(series_id, comic_id, position) for position, comic_id in enumerate(ordered_ids)],
-                )
-        return self.get_library_series(series_id)
+            self.connection.execute(
+                "INSERT INTO library_series (id, created_at, kind, custom_name) VALUES (?, ?, ?, ?)",
+                (series_id, now_iso(), kind, self._series_name(name) if kind == "custom" else ""),
+            )
+            self._insert_members(series_id, ids)
+            return self.get_library_series(series_id)
+
+    def update_custom_series(self, series_id: str, name: str | None, comic_ids: list[str] | None) -> dict[str, Any]:
+        with self.lock, self.connection:
+            row = self.connection.execute("SELECT kind FROM library_series WHERE id=?", (series_id,)).fetchone()
+            if not row or row["kind"] != "custom":
+                raise ValueError("仅可编辑已有的自建系列")
+            if comic_ids is not None:
+                ids = self._validate_members(comic_ids, "custom", series_id)
+                self.connection.execute("DELETE FROM library_series_members WHERE series_id=?", (series_id,))
+                self._insert_members(series_id, ids)
+            if name is not None:
+                self.connection.execute("UPDATE library_series SET custom_name=? WHERE id=?", (self._series_name(name), series_id))
+            return self.get_library_series(series_id)
 
     def ensure_library_series(self, comic_ids: list[str], *, kind: str = "custom") -> dict[str, Any] | None:
         ordered_ids = list(dict.fromkeys(str(comic_id) for comic_id in comic_ids if comic_id))
@@ -596,8 +654,10 @@ class LibraryDatabase:
             if len(existing) != len(ordered_ids):
                 raise ValueError("自动建立系列时包含不存在的本子")
             memberships = self.connection.execute(
-                f"SELECT DISTINCT series_id FROM library_series_members WHERE comic_id IN ({placeholders})",
-                ordered_ids,
+                f"""SELECT DISTINCT m.series_id FROM library_series_members m
+                    JOIN library_series s ON s.id=m.series_id
+                    WHERE s.kind=? AND m.comic_id IN ({placeholders})""",
+                [clean_kind, *ordered_ids],
             ).fetchall()
             series_ids = [row["series_id"] for row in memberships]
             if len(series_ids) > 1:
@@ -648,7 +708,8 @@ class LibraryDatabase:
             rows = self.connection.execute(
                 """SELECT DISTINCT c.series_id FROM comics c
                 WHERE c.series_id IS NOT NULL AND trim(c.series_id) != ''
-                AND NOT EXISTS (SELECT 1 FROM library_series_members m WHERE m.comic_id = c.id)"""
+                AND NOT EXISTS (SELECT 1 FROM library_series_members m
+                  JOIN library_series s ON s.id=m.series_id WHERE m.comic_id = c.id AND s.kind='source')"""
             ).fetchall()
         for row in rows:
             self.ensure_source_series(str(row["series_id"]))
@@ -708,6 +769,8 @@ class LibraryDatabase:
                   END)
                   FROM comic_collections cc
                   LEFT JOIN library_series_members lsm ON lsm.comic_id = cc.comic_id
+                    AND EXISTS (SELECT 1 FROM library_series_members peer
+                                WHERE peer.series_id = lsm.series_id AND peer.comic_id != lsm.comic_id)
                   WHERE cc.collection_id = c.id
                 ) AS comic_count
                 FROM collections c ORDER BY c.sort_order, c.name COLLATE NOCASE

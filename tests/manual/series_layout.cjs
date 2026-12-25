@@ -15,12 +15,13 @@ const members = Array.from({ length: 120 }, (_, index) => ({
   rootPath: 'synthetic-pages', lastReadAt: null,
 }));
 const series = {
-  id: 'layout-series', displayName: '长篇系列窗口测试', memberIds: members.map(item => item.id),
+  id: 'layout-series', kind: 'source', displayName: '长篇系列窗口测试', memberIds: members.map(item => item.id),
   members, resumeComicId: members[0].id, updateSupported: true, autoUpdateEnabled: true,
   updateAvailableCount: 0, updateItems: [], lastCheckedAt: null, updateError: null,
 };
 let refreshCount = 0;
 let failedDownloads = false;
+const removed = new Set();
 let slowLaunch = true;
 let picks = 0;
 let snapshot = {
@@ -54,12 +55,23 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/collections') return json([]);
   if (url.pathname === '/api/provider/status') return json({ available: true, authenticated: false, version: 'test' });
+  if (url.pathname === '/api/downloads/dismiss') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    JSON.parse(body).forEach(id => removed.add(id));
+    return json({ dismissed: [...removed] });
+  }
+  if (url.pathname === '/api/downloads/live/cancel') {
+    removed.add('live');
+    return json({ cancelled: true });
+  }
   if (url.pathname === '/api/downloads') {
     const items = failedDownloads ? Array.from({ length: 14 }, (_, index) => ({
       id: `failed-${index}`, title: '用于测试下载队列截断效果的长标题'.repeat(8),
       status: 'failed', progress: 0, error: '应用退出前任务尚未开始，请重试',
     })) : [];
-    return json({ items });
+    if (failedDownloads) items.push({ id: 'live', status: 'running', progress: 51, title: '下载中' });
+    return json({ items: items.filter(item => !removed.has(item.id)) });
   }
   if (url.pathname.startsWith('/api/')) return json({ ok: true });
   if (url.pathname.startsWith('/media/')) {
@@ -129,6 +141,7 @@ async function assertUsable(page, selectors) {
     await page.locator('.update-track progress').waitFor({ state: 'hidden', timeout: 3400 });
     await page.locator('.update-info button').click();
     await page.locator('#series-dialog').waitFor({ timeout: 2500 });
+    series.kind = 'custom';
     snapshot = { state: 'complete', updates: [] };
     await page.goto(origin);
     await page.waitForSelector('#launch-screen', { state: 'detached', timeout: 2000 });
@@ -159,7 +172,12 @@ async function assertUsable(page, selectors) {
         scrollable: list.scrollHeight > list.clientHeight };
     });
     assert.deepEqual(queue, { overlaid: true, fits: true, scrollable: true });
+    await page.locator('.download-cancel:visible').first().click();
+    await page.locator('[data-download-task="live"]').waitFor({state:'detached', timeout:2500});
     await assertUsable(page, ['.download-queue-item:first-child .download-dismiss']);
+    await page.locator('.download-dismiss:visible').first().click();
+    await page.locator('[data-download-task="failed-0"]').waitFor({state:'detached', timeout:2500});
+    assert.equal(await page.locator('#queue-toggle').getAttribute('aria-expanded'), 'true');
     console.log('PASS light theme download queue layering and vertical scrolling');
     failedDownloads = false;
     const controls = ['#series-refresh', '#series-continue-reading', '#series-dialog .series-more summary', '#series-dialog .modal-close'];

@@ -297,3 +297,40 @@ def test_reading_progress_preserves_comic_update_time() -> None:
     assert updated["progressPage"] == 4
     assert updated["lastReadAt"] == "2026-01-02"
     database.close()
+
+
+def test_migrate_custom_series_before_adding_update_subscription(tmp_path: Path) -> None:
+    path = tmp_path / "library.db"
+    db = LibraryDatabase(path)
+    first = db.upsert_comic({"title": "第一卷", "sourceId": "1019294", "seriesId": "1019294", "chapterIndex": 1})
+    second = db.upsert_comic({"title": "第二卷"})
+    ids = [first["id"], second["id"]]
+    group = db.create_library_series(ids)
+    db.connection.executescript("""
+        ALTER TABLE library_series_members RENAME TO previous_members;
+        CREATE TABLE library_series_members (
+            series_id TEXT NOT NULL REFERENCES library_series(id) ON DELETE CASCADE,
+            comic_id TEXT NOT NULL UNIQUE REFERENCES comics(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, PRIMARY KEY (series_id, comic_id)
+        );
+        INSERT INTO library_series_members SELECT series_id, comic_id, position FROM previous_members;
+        DROP TABLE previous_members;
+        ALTER TABLE library_series DROP COLUMN custom_name;
+    """)
+    db.close()
+
+    db = LibraryDatabase(path)
+    assert db.get_library_series(group["id"])["memberIds"] == ids
+    db.update_custom_series(group["id"], "新名字", None)
+    assert {c["id"] for c in db.list_comics("新名字")} == set(ids)
+    subscription = db.ensure_source_series("1019294")
+    assert subscription["kind"] == "source"
+    db.close()
+
+    db = LibraryDatabase(path)
+    assert db.get_library_series(group["id"])["displayName"] == "新名字"
+    db.delete_library_series(group["id"])
+    assert db.get_library_series(subscription["id"])["memberIds"] == ids[:1]
+    assert len(db.list_comics()) == 2
+    assert not db.connection.execute("PRAGMA foreign_key_check").fetchall()
+    db.close()
