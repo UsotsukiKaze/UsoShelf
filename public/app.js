@@ -1,3 +1,4 @@
+import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const onlineRequestPrefix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -556,6 +557,10 @@ $('.topbar').addEventListener('dblclick', (event) => {
   nativeWindowAction('toggle-maximize');
 });
 
+const favoritesUI = createFavorites({
+  state, api, toast, openAccount, reload: () => loadJmFavorites({refresh:true, internal:true})
+})
+
 async function api(url, options = {}) {
   const config = { ...options, headers: { 'X-JmShelf-Request': '1', ...(options.headers || {}) } };
   if (config.body && typeof config.body !== 'string') {
@@ -925,7 +930,7 @@ function remoteOnlineComic(item) {
   };
 }
 
-async function loadJmFavorites({ refresh = false, page = 1 } = {}) {
+async function loadJmFavorites({ refresh = false, internal = false, page = 1 } = {}) {
   if (!state.provider?.authenticated) {
     state.jmFavoritesRequestId += 1;
     state.jmFavorites = null;
@@ -937,9 +942,9 @@ async function loadJmFavorites({ refresh = false, page = 1 } = {}) {
     return null;
   }
   const requestId = ++state.jmFavoritesRequestId;
-  const params = new URLSearchParams();
-  params.set('page', String(page));
+  const params = new URLSearchParams({folder:favoritesUI.folder()});
   const search = $('#search-input').value.trim();
+  if (!search) params.set('page', String(page));
   if (search) params.set('search', search);
   if (refresh) params.set('refresh', 'true');
   const moreButton = $('#jm-favorites-more');
@@ -951,12 +956,8 @@ async function loadJmFavorites({ refresh = false, page = 1 } = {}) {
     setBusy(moreButton, false);
   }
   if (requestId === state.jmFavoritesRequestId) {
-    if (!refresh && state.jmFavorites?.username === favorites.username && state.jmFavorites?.searchQuery === search) {
+    if (page > 1 && !refresh && state.jmFavorites?.folder === favorites.folder && state.jmFavorites?.username === favorites.username && state.jmFavorites?.searchQuery === search) {
       const previous = state.jmFavorites;
-      if (page === 1 && previous.page > 1) {
-        favorites.page = previous.page;
-        favorites.hasMore = previous.hasMore;
-      }
       for (const [key, id] of [['items', 'albumId'], ['remoteItems', 'albumId'], ['localComics', 'id']]) {
         favorites[key] = [...new Map([...(previous[key] || []), ...(favorites[key] || [])].map((item) => [item[id], item])).values()];
       }
@@ -982,7 +983,8 @@ async function loadJmFavorites({ refresh = false, page = 1 } = {}) {
     favorites.localComics = localComics.filter((comic) => visibleIds.has(String(comic.sourceId)) || visibleIds.has(String(comic.seriesId)));
     favorites.remoteItems = visibleItems.filter((item) => !localSources.has(String(item.albumId)));
     state.jmFavorites = favorites;
-    $('#jm-favorites-count').textContent = favorites.total ?? favorites.items?.length ?? 0;
+    favoritesUI.absorb(favorites);
+    if (refresh && !internal) favoritesUI.refresh();
     if (state.activeCollection === 'jm-favorites') {
       state.comics = [
         ...(favorites.localComics || []),
@@ -1041,7 +1043,7 @@ function onlineCardTemplate(comic, index = 0) {
       : (comic.inShelf ? `<span class="online-cache-mark is-shelf">${icon('tick')}已入架</span>` : ''));
   return `<article class="library-card online-card" data-online-id="${comic.sourceId}" data-action="online-detail" style="--reveal-index:${index}" title="查看 JM${comic.sourceId} 详情">
     <h3 class="card-title"><button type="button" class="online-detail-button" data-action="online-detail" data-online-id="${comic.sourceId}" title="${escapeHtml(comic.displayName)}">${escapeHtml(comic.displayName)}</button></h3>
-    <div class="card-cover online-card-cover">
+    <div data-jm-mark="${comic.sourceId}" class="card-cover online-card-cover ${favoritesUI.marked(comic.sourceId) ? 'jm-marked' : ''}">
       <div class="card-fallback"></div>
       <img data-cover-src="${escapeHtml(comic.coverUrl)}"${coverFallback} alt="" decoding="async">
       <button type="button" class="online-cover-retry hidden" data-action="retry-online-cover" aria-label="重新加载封面" title="重新加载封面">${icon('refresh')}</button>
@@ -1856,6 +1858,7 @@ async function loadSeries({ onlyIfChanged = false } = {}) {
 }
 
 function renderProviderStatus() {
+  favoritesUI.connect();
   if (!state.provider) return;
   const connected = state.provider.available && state.provider.reachable === true;
   const failed = !state.provider.available || state.provider.reachable === false;
@@ -2297,7 +2300,9 @@ function renderLibraryEmptyState() {
 
 function renderLibrary() {
   const visibleIds = new Set(state.comics.filter(visibleComic).map((comic) => comic.id));
-  const displaySeries = state.series.filter((series) => series.displayAsSeries !== false && series.members.every(visibleComic));
+  const displaySeries = state.series.filter((series) => series.displayAsSeries !== false
+    && (state.activeCollection !== 'jm-favorites' || series.kind === 'source' || series.isSourceSeries)
+    && series.members.every(visibleComic));
   const groupedIds = new Set(displaySeries.flatMap((series) => series.memberIds));
   let visibleSeries = displaySeries.filter((series) => series.memberIds.some((comicId) => visibleIds.has(comicId)));
   let standalone = state.comics.filter((comic) => visibleIds.has(comic.id) && !groupedIds.has(comic.id));
@@ -2397,6 +2402,7 @@ function showDetail(comicId) {
   const comic = findComic(comicId);
   if (!comic || !visibleComic(comic)) return;
   state.activeComic = comic;
+  favoritesUI.attach('#detail-source', comic);
   const remoteFavorite = isRemoteComic(comic);
   const isSourceSeriesDetail = state.series.some((series) =>
     (series.kind === 'source' || series.isSourceSeries) && series.members.some((member) => member.id === comic.id)
@@ -2570,6 +2576,7 @@ function renderQueryResult(metadata) {
       <button type="button" class="button primary" data-action="add-query-result"${allExisting ? ' disabled' : ''}>${icon(allExisting ? 'tick' : 'plus')}${allExisting ? '已在书架' : (existingCount ? '补齐到书架' : '全部加入书架')}</button>
       <button type="button" class="button ghost" data-action="download-query-result">${icon('download')}${downloadLabel}</button>
     </div>`;
+    favoritesUI.attach('#query-result .eyebrow', metadata);
     $('#query-result').classList.remove('hidden');
     $$('.query-series-cover img:not(.query-cover-fallback)').forEach(image => image.addEventListener('error', () => image.remove(), { once: true }));
     return;
@@ -2598,6 +2605,7 @@ function renderQueryResult(metadata) {
     <button type="button" class="button primary" data-action="add-query-result"${allExisting ? ' disabled' : ''}>${icon(allExisting ? 'tick' : 'plus')}${allExisting ? '已在书架' : (items.length > 1 ? '全部加入书架' : '加入书架')}</button>
     <button type="button" class="button ghost" data-action="download-query-result">${icon('download')}${downloadLabel}</button>
   </div>`;
+  favoritesUI.attach('#query-result .eyebrow', metadata);
   $('#query-result').classList.remove('hidden');
   $$('.query-cover img:not(.query-cover-fallback)').forEach(image => image.addEventListener('error', () => image.remove(), { once: true }));
 }
@@ -3092,6 +3100,7 @@ function activateReader(comic, pages, { preview = false } = {}) {
   state.readerPreview = preview;
   setActivityFocus(preview ? 'preview' : 'library', preview ? '' : comic.id, preview ? state.readerPreviewAlbumId : '');
   state.readerComic = comic;
+  favoritesUI.attach('#reader .reader-heading', comic);
   state.readerSeries = preview ? null : readerSeriesForComic(comic);
   state.readerPages = pages;
   const savedPage = Math.max(0, Number(preview ? 0 : comic.progressPage || 0));
@@ -3839,6 +3848,7 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
       <button type="button" class="icon-button" data-action="read-source-series-comic" data-comic-id="${comic.id}" aria-label="阅读第 ${index+1} 本">${icon('play')}</button>
     </div>`).join('');
   }
+  favoritesUI.attach('#series-book-list .source-series-hero-info', isSourceSeries ? series : null);
   openModal('series-dialog');
   const currentList = $('.source-series-chapter-list', chapterScroll) || chapterScroll;
   currentList.scrollTop = scrollTop;
@@ -3881,6 +3891,7 @@ function showOnlineSeries(comic = state.activeComic) {
     <div class="source-series-hero-cover">${coverSource ? `<img src="${escapeHtml(coverSource)}" alt="${escapeHtml(comic.displayName)} 的封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}<span>${chapters.length} 话</span></div>
     <div class="source-series-hero-info"><strong>JM${escapeHtml(comic.sourceId)}</strong><span>${escapeHtml(author)} · ${chapters.length} 话</span>${tags ? `<div>${tags}</div>` : ''}</div>
   </div><div class="source-series-chapter-list">${latest ? chapterButton(latest, 0, true) : ''}<div class="online-chapter-divider">全部章节 · 正序</div>${chapters.map((chapter, index) => chapterButton(chapter, index + 1)).join('')}</div>`;
+  favoritesUI.attach('#series-book-list .source-series-hero-info', comic);
   openModal('series-dialog');
   $('#series-chapter-scroll').scrollTop = 0;
 }
@@ -4397,6 +4408,7 @@ async function selectCollection(collectionId) {
     loadPicks();
   }
   state.activeCollection = collectionId;
+  requestAnimationFrame(favoritesUI.renderGroups);
   const isOnline = collectionId === 'jm-online';
   if (wasOnline && !isOnline) {
     if (state.online.view === 'search') state.online.query = $('#search-input').value;
@@ -4587,6 +4599,7 @@ function showComicContextMenu(event, comic) {
   if (isRemoteComic(comic)) {
     showContextMenu([
       { section: comic.displayName },
+      ...favoritesUI.menu(comic),
       { label: '查看详情', icon: 'info', action: () => showDetail(comic.id) },
       { label: comic.inShelf ? '已在书架' : '加入书架', icon: comic.inShelf ? 'tick' : 'plus', disabled: Boolean(comic.inShelf), action: () => addFavoriteToShelf(comic) },
       { label: '下载到书架', icon: 'download', action: () => { state.activeComic = comic; return downloadFavorite(); } },
@@ -4601,6 +4614,7 @@ function showComicContextMenu(event, comic) {
   const cacheTask = activeCacheTaskForComic(comic);
   const items = [
     { section: comic.displayName },
+    ...favoritesUI.menu(comic),
     { label: '开始阅读', icon: 'play', action: () => openReader(comic) },
     { label: '查看详情', icon: 'info', action: () => showDetail(comic.id) },
     { label: '加入系列…', icon: 'grid-add', action: () => openSeriesBuilder(comic.id) },
@@ -4640,6 +4654,7 @@ function showSeriesContextMenu(event, series) {
   const isSourceSeries = series.kind === 'source' || Boolean(series.isSourceSeries);
   const items = [
     { section: series.displayName },
+    ...(isSourceSeries ? favoritesUI.menu(series) : []),
     { label: isSourceSeries ? '打开禁漫书库' : '打开系列', icon: 'book', action: () => showSeries(series.id) },
     { label: resume?.lastReadAt ? '继续上次阅读' : '从第一章开始', icon: 'play', disabled: !resume, action: () => continueSeries(series.id) },
     { label: '查看主本详情', icon: 'info', disabled: !series.members[0], action: () => showDetail(series.members[0].id) },

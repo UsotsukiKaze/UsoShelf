@@ -17,7 +17,8 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=20261225-badge-05">
+  <link rel="stylesheet" href="/styles.css?v=2.0.1">
+  <link rel="stylesheet" href="/favorites.css?v=2.0.1">
 </head>
 <body>
   <div id="launch-screen" role="status">
@@ -125,6 +126,7 @@
           </select>
           <select id="density-select" aria-label="封面密度"><option value="comfortable">舒适</option><option value="compact">紧凑</option></select>
         </div>
+        <nav id="jm-groups" aria-label="JM 收藏夹" hidden></nav>
         <div id="comic-grid" class="comic-grid"></div>
         <button id="jm-favorites-more" type="button" class="button ghost hidden">加载更多收藏</button>
         <div id="empty-state" class="empty-state hidden">
@@ -509,6 +511,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=20261225-badge-05"></script>
+  <script type="module" src="/app.js?v=2.0.1"></script>
 </body>
 </html>

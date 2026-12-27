@@ -344,7 +344,7 @@ class JmcomicProvider:
         self._cover_locks = [threading.Lock() for _ in range(32)]
         self._cover_failures: OrderedDict[str, float] = OrderedDict()
         self._favorites_cache: tuple[float, dict[str, Any]] | None = None
-        self._favorites_page_cache: dict[int, tuple[float, int, dict[str, Any]]] = {}
+        self._favorites_page_cache: dict[tuple[str, int], tuple[float, int, dict[str, Any]]] = {}
         self._recommendations_cache: tuple[float, tuple[Any, ...], dict[str, Any]] | None = None
         self._favorites_lock = threading.Lock()
         self._login_lock = threading.RLock()
@@ -893,7 +893,7 @@ class JmcomicProvider:
         clean = str(value or "").strip()
         return [clean] if clean else []
 
-    def favorites(self, *, fresh: bool = False, page: int | None = None) -> dict[str, Any]:
+    def favorites(self, *, folder: str = "0", fresh: bool = False, page: int | None = None) -> dict[str, Any]:
         # An immediate click after launch should use the newly refreshed cookies
         # rather than racing the background login with a stale saved session.
         self._login_restore_done.wait(timeout=30)
@@ -908,11 +908,11 @@ class JmcomicProvider:
                     self._favorites_page_cache.clear()
                     self._favorites_cache = None
                 if page is not None:
-                    cached_page = self._favorites_page_cache.get(page)
+                    cached_page = self._favorites_page_cache.get((folder, page))
                     if cached_page and cached_page[1] == generation and time.monotonic() - cached_page[0] < 300:
                         return deepcopy(cached_page[2])
                 cached = self._favorites_cache
-                if page is None and not fresh and cached and cached[1].get("username") == account["username"] and time.monotonic() - cached[0] < 5 * 60:
+                if page is None and not fresh and cached and cached[1].get("folder") == folder and cached[1].get("username") == account["username"] and time.monotonic() - cached[0] < 5 * 60:
                     return deepcopy(cached[1])
 
             username = str(account["username"])
@@ -920,7 +920,7 @@ class JmcomicProvider:
             def fetch_page(page_number: int):
                 with self._query_slot():
                     return self._run_query(
-                        lambda client: client.favorite_folder(page=page_number, folder_id="0", username=username)
+                        lambda client: client.favorite_folder(page=page_number, folder_id=folder, username=username)
                     )
 
             def read_pages() -> tuple[Any, int, dict[int, Any]]:
@@ -982,6 +982,10 @@ class JmcomicProvider:
                 "authenticated": True,
                 "username": username,
                 "total": max(len(items), int(getattr(first_page, "total", len(items)) or len(items))),
+                "folder": folder,
+                "folders": [{"id": str(f["FID"]), "name": str(f["name"])}
+                            for f in getattr(first_page, "folder_list", []) or []
+                            if str(f.get("FID", "")).isdigit() and str(f["FID"]) != "0"],
                 "items": items,
                 "fetchedAt": datetime.now(UTC).isoformat(),
                 "page": page or 1,
@@ -994,7 +998,7 @@ class JmcomicProvider:
                 if page is None:
                     self._favorites_cache = (time.monotonic(), deepcopy(result))
                 else:
-                    self._favorites_page_cache[page] = (time.monotonic(), generation, deepcopy(result))
+                    self._favorites_page_cache[folder, page] = (time.monotonic(), generation, deepcopy(result))
                     while len(self._favorites_page_cache) > 32:
                         self._favorites_page_cache.pop(next(iter(self._favorites_page_cache)))
             return result

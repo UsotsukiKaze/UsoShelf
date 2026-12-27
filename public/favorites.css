@@ -1,0 +1,53 @@
+
+/* JM account actions */
+button.jm-heart, .jo-detail header button.jm-heart {
+  display:inline-grid;place-items:center;vertical-align:middle;width:40px;height:40px;
+  flex:none;border:0;padding:0;border-radius:50%;background:transparent;color:var(--text);
+  cursor:pointer;touch-action:manipulation;user-select:none;-webkit-touch-callout:none;
+  transition:background .18s,color .18s
+}
+button.jm-heart[hidden],#jm-groups[hidden] {display:none!important}
+.jm-heart .icon {width:21px;height:21px;pointer-events:none}
+.jm-heart[aria-pressed=false] .icon,.jm-heart[aria-pressed=mixed] .icon {
+  --icon-source:url('/icons/heart-outline.svg')
+}
+button.jm-heart[aria-pressed=true] {color:#ed5267}
+.jm-heart:is([aria-pressed=mixed],.is-offline) {opacity:.58}
+button.jm-heart[aria-busy=true] .icon {
+  background:transparent;mask:none;-webkit-mask:none;width:17px;height:17px;border:2px solid;
+  border-right-color:transparent;border-radius:50%;animation:jm-spin .7s linear infinite
+}
+@keyframes jm-spin {to{transform:rotate(1turn)}}
+@keyframes jm-save {0%{transform:scale(.8)}45%{transform:scale(1.24)}80%{transform:scale(.95)}}
+@media(prefers-reduced-motion:no-preference){.jm-heart[aria-pressed=true] .icon {animation:jm-save .3s ease-out}}
+@media(hover:hover){button.jm-heart:hover,#jm-groups button:hover,.jm-picker button:hover {background:var(--line)}}
+#detail-form .jm-heart,#query-result .jm-heart {position:relative;z-index:2;float:right;margin:-9px 0 0 6px}
+.source-series-hero .jm-heart {
+  position:absolute;right:5px;top:5px;width:34px;height:34px;z-index:4;
+  background:var(--panel);box-shadow:0 2px 8px #0002;opacity:1
+}
+.source-series-hero .jm-heart .icon {width:18px;height:18px}
+.jo-detail header .jm-heart {margin-left:auto}
+[data-jm-mark].jm-marked::after {
+  content:"";position:absolute;left:9px;bottom:9px;z-index:2;pointer-events:none;
+  background:#fff url('/icons/heart-coral.svg') center/16px no-repeat;width:23px;height:23px;border-radius:50%;box-shadow:0 2px 8px #23091240
+}
+#jm-groups {display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 0 18px}
+#jm-groups button {border:0;background:transparent;border-radius:13px;padding:9px 14px;
+  white-space:nowrap;color:var(--muted);cursor:pointer;min-height:40px}
+#jm-groups button[aria-pressed=true] {background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent);font-weight:650}
+.jm-picker {background:var(--panel);color:var(--text);width:min(328px,90vw);max-height:72dvh;
+  border:1px solid var(--line);border-radius:22px;padding:0;box-shadow:0 16px 64px #0004}
+.jm-picker::backdrop {background:#15101560;backdrop-filter:blur(5px)}
+.jm-picker>div {padding:10px}
+.jm-picker strong {display:block;font-size:14px;padding:11px 14px 14px}
+.jm-picker button {display:flex;align-items:center;gap:12px;min-height:46px;width:100%;border:0;
+  text-align:left;overflow-wrap:anywhere;padding:10px 14px;border-radius:13px;background:transparent;cursor:pointer}
+.jm-picker button:last-child {color:var(--muted)}
+.jm-picker .icon {color:var(--accent)}
+.jm-feedback {position:fixed;bottom:calc(96px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+  z-index:3100;display:flex;gap:18px;align-items:center;max-width:92vw;width:max-content;
+  border-radius:18px;color:#fff;background:#292526f5;box-shadow:0 6px 28px #0003;
+  font-size:14px;line-height:1.4;padding:4px 15px;min-height:48px}
+.jm-feedback button {border:none;background:none;min-height:40px;color:#ffb899;white-space:nowrap;cursor:pointer}
+#account-dialog:not(.hidden) {z-index:2010}

@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .favorites import install_favorites
 from .app_updates import AppUpdateManager
 from .db import LibraryDatabase
 from .downloads import DownloadQueue, ProgressCallback
@@ -971,9 +972,13 @@ def create_app(data_root: Path | None = None) -> FastAPI:
     def provider_logout():
         return provider.logout()
 
+    install_favorites(app, provider)
+
     @app.get("/api/provider/favorites")
-    async def provider_favorites(search: str = "", refresh: bool = False, page: int | None = Query(default=None, ge=1, le=500)):
+    async def provider_favorites(search: str = "", refresh: bool = False, folder: str = Query(default="0", pattern=r"^[0-9]{1,18}$"), page: int | None = Query(default=None, ge=1, le=500)):
         arguments = {"fresh": refresh}
+        if folder != "0":
+            arguments["folder"] = folder
         if page is not None:
             arguments["page"] = page
         favorite_data = await asyncio.to_thread(provider.favorites, **arguments)
