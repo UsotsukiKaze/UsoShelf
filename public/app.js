@@ -2402,7 +2402,7 @@ function showDetail(comicId) {
   const comic = findComic(comicId);
   if (!comic || !visibleComic(comic)) return;
   state.activeComic = comic;
-  favoritesUI.attach('#detail-source', comic);
+  favoritesUI.attach('#detail-favorite-download', comic);
   const remoteFavorite = isRemoteComic(comic);
   const isSourceSeriesDetail = state.series.some((series) =>
     (series.kind === 'source' || series.isSourceSeries) && series.members.some((member) => member.id === comic.id)
@@ -2574,9 +2574,9 @@ function renderQueryResult(metadata) {
       <div class="query-series-copy"><p class="eyebrow">JM${escapeHtml(metadata.seriesId || metadata.queryId || cover.sourceId)} · 原生多 P</p><h3>${escapeHtml(metadata.seriesTitle || cover.title)}</h3><ol>${chapterNames}</ol></div>
     </div><div class="query-actions">
       <button type="button" class="button primary" data-action="add-query-result"${allExisting ? ' disabled' : ''}>${icon(allExisting ? 'tick' : 'plus')}${allExisting ? '已在书架' : (existingCount ? '补齐到书架' : '全部加入书架')}</button>
-      <button type="button" class="button ghost" data-action="download-query-result">${icon('download')}${downloadLabel}</button>
+      <button type="button" class="button ghost" data-action="download-query-result" aria-label="${downloadLabel}" title="${downloadLabel}">${icon('download')}</button>
     </div>`;
-    favoritesUI.attach('#query-result .eyebrow', metadata);
+    favoritesUI.attach('#query-result [data-action=download-query-result]', metadata);
     $('#query-result').classList.remove('hidden');
     $$('.query-series-cover img:not(.query-cover-fallback)').forEach(image => image.addEventListener('error', () => image.remove(), { once: true }));
     return;
@@ -2603,9 +2603,9 @@ function renderQueryResult(metadata) {
     <div class="query-item-list">${cards}</div>
   </div><div class="query-actions">
     <button type="button" class="button primary" data-action="add-query-result"${allExisting ? ' disabled' : ''}>${icon(allExisting ? 'tick' : 'plus')}${allExisting ? '已在书架' : (items.length > 1 ? '全部加入书架' : '加入书架')}</button>
-    <button type="button" class="button ghost" data-action="download-query-result">${icon('download')}${downloadLabel}</button>
+    <button type="button" class="button ghost" data-action="download-query-result" aria-label="${downloadLabel}" title="${downloadLabel}">${icon('download')}</button>
   </div>`;
-  favoritesUI.attach('#query-result .eyebrow', metadata);
+  favoritesUI.attach('#query-result [data-action=download-query-result]', metadata);
   $('#query-result').classList.remove('hidden');
   $$('.query-cover img:not(.query-cover-fallback)').forEach(image => image.addEventListener('error', () => image.remove(), { once: true }));
 }

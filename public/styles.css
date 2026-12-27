@@ -2229,28 +2229,37 @@ html[data-theme=light] #series-builder-form {--series-accent:#934a20}
 #series-footer:has(#series-edit:not(.hidden)) {gap:10px;justify-content:flex-start}
 @media(hover:none) {#series-builder-form .series-order-slot .series-remove {opacity:1}}
 
-/* Keep local actions together even as chapter metadata arrives. */
-#detail-drawer.is-remote-favorite .detail-actions {
-  display:grid;grid-template-columns:1fr 44px;gap:8px 0;align-items:center;
+/* Preserve the save/download pair while chapter metadata resolves. */
+#detail-drawer.is-remote-favorite .detail-actions,
+#query-dialog .query-actions {
+  display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:8px 0;align-items:center;
 }
-#detail-drawer.is-remote-favorite .detail-actions .button {
-  min-width:0;width:100%;height:40px;border-radius:12px;box-shadow:none;
+#detail-drawer.is-remote-favorite .detail-actions .button,
+#query-dialog .query-actions .button {
+  min-width:0;width:100%;height:42px;border:0;border-radius:12px;box-shadow:none;font-size:13px
 }
-#detail-drawer.is-remote-favorite #detail-favorite-add {grid-area:1 / 1;margin-right:8px;width:calc(100% - 8px)}
-#detail-drawer.is-remote-favorite #detail-favorite-download {grid-row:1;grid-column:-2;position:relative;color:var(--accent)}
-#detail-drawer.is-remote-favorite .detail-actions:has(#detail-preview:not(.hidden)) {grid-template-columns:1.25fr 1fr 44px}
-#detail-drawer.is-remote-favorite #detail-preview {border-radius:12px 0 0 12px}
-#detail-drawer.is-remote-favorite #detail-preview:not(.hidden) ~ #detail-favorite-download {border-radius:0 12px 12px 0}
-#detail-drawer.is-remote-favorite :is(#detail-preview,#detail-favorite-download) {color:var(--accent);background:var(--tint);border:0}
-#detail-drawer.is-remote-favorite #detail-preview:not(.hidden) ~ #detail-favorite-download::before {
-  content:'';position:absolute;left:0;width:1px;height:18px;background:currentColor;opacity:.28;
+#detail-drawer.is-remote-favorite #detail-favorite-add,
+#query-dialog .query-actions .primary {grid-area:1/1;width:calc(100% - 9px);justify-self:start}
+#detail-drawer.is-remote-favorite .detail-actions:has(#detail-preview:not(.hidden)) {
+  grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) 44px 44px
 }
-#detail-drawer.is-remote-favorite :is(#detail-preview,#detail-favorite-download):hover {filter:brightness(.94);transform:none}
+#detail-drawer.is-remote-favorite #detail-preview {grid-area:1/2;width:calc(100% - 9px);justify-self:start}
+#detail-drawer.is-remote-favorite .detail-actions .jm-heart,
+#query-dialog .query-actions .jm-heart {grid-area:1/-3;height:42px;border-radius:12px 0 0 12px}
+#detail-drawer.is-remote-favorite #detail-favorite-download,
+#query-dialog .query-actions [data-action=download-query-result] {
+  grid-area:1/-2;position:relative;border-radius:0 12px 12px 0;color:var(--accent);background:var(--tint)
+}
+#detail-drawer.is-remote-favorite #detail-preview {color:var(--accent);background:var(--tint)}
+#detail-drawer.is-remote-favorite #detail-favorite-download::before,
+#query-dialog .query-actions [data-action=download-query-result]::before {
+  content:'';position:absolute;left:0;width:1px;height:18px;background:currentColor;opacity:.25
+}
 #detail-drawer.is-remote-favorite .detail-actions:has(#detail-online-latest:not(.hidden)) {
-  grid-template-columns:1fr 1fr;column-gap:8px;
+  grid-template-columns:50% minmax(0,1fr) 44px 44px
 }
-#detail-drawer.is-remote-favorite #detail-online-latest:not(.hidden) ~ #detail-favorite-add {width:100%;margin:0}
-#detail-drawer.is-remote-favorite #detail-online-latest:not(.hidden) ~ #detail-favorite-download {display:flex;justify-content:center;gap:7px}
-#detail-drawer.is-remote-favorite #detail-online-latest:not(.hidden) ~ #detail-favorite-download::after {content:attr(aria-label)}
-#query-dialog .query-actions {display:grid;grid-template-columns:1.25fr 1fr}
-#query-dialog .query-actions .button {width:100%;min-width:0;min-height:40px;font-size:13px;box-shadow:none;border-radius:12px}
+#detail-drawer.is-remote-favorite #detail-online-latest:not(.hidden) ~ #detail-favorite-add {grid-column:1/3}
+#detail-drawer.is-remote-favorite #detail-online-chapters {grid-area:2/1/3/2;width:calc(100% - 4px)}
+#detail-drawer.is-remote-favorite #detail-online-latest {grid-area:2/2/3/-1;width:calc(100% - 4px);justify-self:end}
+#detail-drawer:not(.is-remote-favorite) .detail-actions .jm-heart {height:40px}
+#detail-drawer:not(.is-remote-favorite) #detail-rematch {width:44px;height:40px}

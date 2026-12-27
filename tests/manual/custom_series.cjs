@@ -173,6 +173,11 @@ async function test(browser,width){
        const add=await page.locator('#detail-favorite-add').boundingBox(),download=await page.locator('#detail-favorite-download').boundingBox()
        assert.equal(add.height,download.height)
        assert.equal(add.y,download.y)
+       const heart=await page.locator('#detail-form .jm-heart').boundingBox()
+       assert.equal(heart.height,download.height)
+       assert.equal(heart.y,download.y)
+       assert.equal(heart.x+heart.width,download.x)
+       assert(heart.width>=44 && download.width>=44 && add.x+add.width<=heart.x)
        await click('#detail-drawer .drawer-close')
        await page.waitForTimeout(420)
      }

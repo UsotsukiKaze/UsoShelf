@@ -202,9 +202,9 @@ export function createFavorites({state, api, toast, openAccount, reload}) {
     if (el.dataset.jmHeart === id && el.isConnected && el.closest(".jo-detail")) return
     el.hidden = !id
     el.dataset.jmHeart = id
-    if (!id) return
     el.type = 'button'
     el.classList.add('jm-heart')
+    if (!id) return
     el.innerHTML = '<span class="icon icon-heart" aria-hidden="true"></span>'
     draw(el)
     probe(id).catch(() => {})

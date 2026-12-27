@@ -1,6 +1,6 @@
 
 /* JM account actions */
-button.jm-heart, .jo-detail header button.jm-heart {
+button.jm-heart {
   display:inline-grid;place-items:center;vertical-align:middle;width:40px;height:40px;
   flex:none;border:0;padding:0;border-radius:50%;background:transparent;color:var(--text);
   cursor:pointer;touch-action:manipulation;user-select:none;-webkit-touch-callout:none;
@@ -21,13 +21,21 @@ button.jm-heart[aria-busy=true] .icon {
 @keyframes jm-save {0%{transform:scale(.8)}45%{transform:scale(1.24)}80%{transform:scale(.95)}}
 @media(prefers-reduced-motion:no-preference){.jm-heart[aria-pressed=true] .icon {animation:jm-save .3s ease-out}}
 @media(hover:hover){button.jm-heart:hover,#jm-groups button:hover,.jm-picker button:hover {background:var(--line)}}
-#detail-form .jm-heart,#query-result .jm-heart {position:relative;z-index:2;float:right;margin:-9px 0 0 6px}
+.detail-actions .jm-heart,.query-actions .jm-heart,.library-actions .jm-heart {
+  position:relative;align-self:center;flex:none;min-width:44px;width:44px;
+  background:var(--wash,var(--tint,var(--panel-2)));color:var(--accent);
+  border-radius:12px;touch-action:manipulation
+}
+:is(.detail-actions,.query-actions,.library-actions) .jm-heart .icon {width:18px;height:18px}
+:is(.detail-actions,.query-actions,.library-actions) .jm-heart[aria-pressed=true] {color:#ec5267}
+:is(.detail-actions,.query-actions,.library-actions) .jm-heart[aria-pressed=mixed] {opacity:1}
+:is(.detail-actions,.query-actions,.library-actions) .jm-heart[aria-pressed=mixed] .icon {opacity:.66}
+:is(.detail-actions,.query-actions,.library-actions) .jm-heart:active .icon {transform:scale(.89)}
 .source-series-hero .jm-heart {
   position:absolute;right:5px;top:5px;width:34px;height:34px;z-index:4;
   background:var(--panel);box-shadow:0 2px 8px #0002;opacity:1
 }
 .source-series-hero .jm-heart .icon {width:18px;height:18px}
-.jo-detail header .jm-heart {margin-left:auto}
 [data-jm-mark].jm-marked::after {
   content:"";position:absolute;left:9px;bottom:9px;z-index:2;pointer-events:none;
   background:#fff url('/icons/heart-coral.svg') center/16px no-repeat;width:23px;height:23px;border-radius:50%;box-shadow:0 2px 8px #23091240
