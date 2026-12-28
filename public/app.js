@@ -1,4 +1,4 @@
-import { createMainAccount } from './main-account.js';
+import { createMainAccount } from './main-account.js?v=2.1.1';
 import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -2506,9 +2506,27 @@ async function enrichLibrary(comic, render) {
 }
 
 function seriesChips(comic) {
-  return [['作者','authors','author'],['作品','works','work'],['登场人物','actors','actor'],['标签','tags','tag']]
-    .filter(([,key])=>comic?.[key]?.length)
-    .map(([label,key,mode])=>'<section><small>'+label+'</small>'+detailSearchMarkup(comic[key],mode,'')+'</section>').join('');
+  const groups = [
+    ['作者', comic?.authors, 'author', 2],
+    ['标签', comic?.tags, 'tag', 2],
+    ['作品', comic?.works, 'work', 0],
+    ['登场人物', comic?.actors, 'actor', 0],
+  ];
+  const compact = [];
+  const extra = [];
+  const renderGroup = (label, values, mode) =>
+    '<section><small>' + label + '</small>' + detailSearchMarkup(values, mode, '') + '</section>';
+  for (const [label, items, mode, limit] of groups) {
+    const values = [...new Set((items || []).map(item => String(item).trim()).filter(Boolean))];
+    const visible = values.slice(0, limit);
+    const hidden = values.slice(limit);
+    if (visible.length) compact.push(renderGroup(label, visible, mode));
+    if (hidden.length) extra.push(renderGroup(label, hidden, mode));
+  }
+  if (extra.length) {
+    compact.push('<details class="series-more-tags"><summary>更多标签</summary>' + extra.join('') + '</details>');
+  }
+  return compact.join('');
 }
 
 function showDetail(comicId) {
@@ -3967,7 +3985,12 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   const currentList = $('.source-series-chapter-list', chapterScroll) || chapterScroll;
   currentList.scrollTop = scrollTop;
   if (!preserveScroll && isSourceSeries) {
-    $('.is-resume-chapter', currentList)?.scrollIntoView({ block: 'nearest' });
+    const resumeChapter = $('.is-resume-chapter', currentList);
+    if (resumeChapter) {
+      const row = resumeChapter.getBoundingClientRect();
+      const list = currentList.getBoundingClientRect();
+      currentList.scrollTop += Math.max(0, row.bottom - list.bottom);
+    }
   }
 }
 

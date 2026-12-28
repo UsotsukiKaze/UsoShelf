@@ -76,14 +76,3 @@ html.android-app #account-dialog .account-links button { min-height: 48px; }
   #account-dialog #account-code { font-size: 14px; letter-spacing: 0; padding-left: 47px; }
   #account-dialog .mail-code span { left: 10px; }
 }
-
-#account-dialog .human-check {
-  display: grid; grid-template-columns: minmax(0,1fr) min(44%, 126px); gap: 8px;
-}
-#account-dialog .human-check button {
-  border: 1px solid var(--line); padding: 0; overflow: hidden; border-radius: 13px;
-  background: var(--panel-2); color: var(--accent); cursor: pointer;
-}
-#account-dialog .human-check img:not([hidden]) { display: block; width: 100%; height: 46px; }
-#account-dialog #human-answer { min-width: 0; text-transform: uppercase; }
-#account-dialog #human-answer:not(:placeholder-shown) { letter-spacing: .2em; font-weight: 600; }

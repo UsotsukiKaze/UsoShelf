@@ -17,63 +17,6 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
   let lastRestore = 0;
   let lastCode = 0;
   let lastRecipient = '';
-  let imageTicket = 0;
-  let imageProof;
-  const human = dialog.querySelector('.human-check');
-  const answer = get('human-answer');
-
-  function resetImage() {
-    imageTicket++;
-    imageProof = null;
-    answer.value = '';
-    answer.required = false;
-    show(human, false);
-    const image = human.querySelector('img');
-    image.hidden = true;
-    image.removeAttribute('src');
-    human.querySelector('span').hidden = false;
-  }
-
-  async function loadImage() {
-    resetImage();
-    const ticket = imageTicket;
-    const purpose = view === 'email' ? 'login' : view;
-    const label = human.querySelector('span');
-    show(human, true);
-    answer.required = view === 'email';
-    label.textContent = '加载中…';
-    try {
-      const data = await request('/captcha?purpose=' + purpose);
-      if (ticket !== imageTicket) return;
-      if (!data.id || !data.image?.startsWith('data:image/png;base64,')) throw new Error();
-      const image = human.querySelector('img');
-      image.src = data.image;
-      image.hidden = false;
-      label.hidden = true;
-      imageProof = { id: data.id, expires: Date.now() + data.expiresIn * 1000 };
-    } catch {
-      if (ticket === imageTicket) label.textContent = '点击重试';
-    }
-  }
-
-  async function checkedRequest(path, body) {
-    if (!imageProof || imageProof.expires <= Date.now()) {
-      await loadImage();
-      answer.focus();
-      throw new Error('请填写新的图形验证码');
-    }
-    const captchaAnswer = answer.value.trim().toUpperCase();
-    if (!/^[A-Z2-9]{4}$/.test(captchaAnswer)) {
-      answer.focus();
-      throw new Error('请输入图中 4 位字符，点击图片可更换');
-    }
-    try {
-      return await request(path, 'POST', { ...body, captchaId: imageProof.id, captchaAnswer });
-    } catch (error) {
-      loadImage();
-      throw error;
-    }
-  }
   let ready;
 
   function avatar(slot, profile) {
@@ -164,7 +107,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
 
   function clear() {
     generation++;
-    resetImage();
+    get('account-code').setCustomValidity('');
     clearTimeout(poll);
     const previous = challenge;
     challenge = null;
@@ -177,7 +120,6 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     clear();
     view = next;
     render();
-    if (['email', 'register', 'reset'].includes(view)) loadImage();
   }
 
   async function refresh(validate) {
@@ -327,11 +269,9 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
 
   get('account-email').addEventListener('input', () => {
     if (view !== 'register' && view !== 'reset') return;
-    if (human.classList.contains('hidden')) {
-      get('account-code').value = '';
-      notice();
-      loadImage();
-    }
+    otp.value = '';
+    otp.setCustomValidity('');
+    notice();
   });
 
   get('account-main-form').addEventListener('submit', event => {
@@ -339,7 +279,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     perform(async () => {
       const body = { email: get('account-email').value.trim(), password: get('account-main-password').value };
       if (view !== 'email') Object.assign(body, { purpose: view, code: get('account-code').value.trim() });
-      account = view === 'email' ? await checkedRequest('', body) : await request('', 'POST', body);
+      account = await request('', 'POST', body);
       navigate('home');
       if (!account.remembered) notice('本次登录有效，设备未能保存会话');
       restore();
@@ -371,12 +311,6 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     const target = event.target.closest('button');
     const action = target?.dataset.main || target?.dataset.mode;
     if (!action || busy) return;
-    if (action === 'captcha') {
-      notice();
-      loadImage();
-      answer.focus();
-      return;
-    }
     if (['register', 'reset', 'home', 'email', 'jm', 'sync', 'bind-jm'].includes(action)) {
       navigate(action);
       if (action === 'bind-jm') get('account-username').value = account.linked || provider()?.username || '';
@@ -389,8 +323,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
         if (recipient === lastRecipient && lastCode > Date.now()) {
           return notice('请在 ' + Math.ceil((lastCode - Date.now()) / 1000) + ' 秒后重新发送');
         }
-        await checkedRequest('/email', { email: get('account-email').value.trim(), purpose: view });
-        resetImage();
+        await request('/email', 'POST', { email: get('account-email').value.trim(), purpose: view });
         get('account-code').focus();
         get('account-code').value = '';
         lastRecipient = recipient;

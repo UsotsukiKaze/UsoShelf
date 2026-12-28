@@ -17,9 +17,9 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=2.1.0">
-  <link rel="stylesheet" href="/favorites.css?v=2.1.0">
-  <link rel="stylesheet" href="/account.css">
+  <link rel="stylesheet" href="/styles.css?v=2.1.1">
+  <link rel="stylesheet" href="/favorites.css?v=2.1.1">
+  <link rel="stylesheet" href="/account.css?v=2.1.1">
 </head>
 <body>
   <div id="launch-screen" role="status">
@@ -367,12 +367,6 @@
       <section id="account-main-panel" class="hidden">
         <form id="account-main-form" class="account-fields">
           <input id="account-email" type="email" aria-label="邮箱" autocapitalize="none" autocomplete="username" placeholder="邮箱地址" maxlength="254" required>
-          <div class="human-check hidden">
-            <input id="human-answer" aria-label="图形验证码，不区分大小写" autocomplete="off" autocapitalize="characters" autocorrect="off" placeholder="图形验证码" maxlength="4" spellcheck="false">
-            <button type="button" data-main="captcha" title="换一张" aria-label="更换图形验证码">
-              <img alt="" hidden><span>换一张</span>
-            </button>
-          </div>
           <div class="mail-verify hidden">
             <label class="mail-code">
               <span aria-hidden="true">JM -</span>
@@ -571,6 +565,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=2.1.0"></script>
+  <script type="module" src="/app.js?v=2.1.1"></script>
 </body>
 </html>

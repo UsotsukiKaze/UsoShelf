@@ -6,6 +6,14 @@ const path = require('node:path');
 async function check(browser, assets, width, mobile) {
   const page = await browser.newPage({ viewport: { width, height: 760 }, isMobile: mobile, hasTouch: mobile });
   const errors = [];
+  const chapters = [1, 2].map(index => ({
+    id:'chapter-'+index, sourceId:'4000'+index, seriesId:'40001', title:'测试章节 '+index,
+    displayName:'测试章节 '+index, chapterIndex:index, pageCount:12, coverPath:'cover',
+    authors:['青石','月桂'], tags:['旅行','晴天','日常','故事'], works:['海岸线'],
+    actors:['小夏'], collections:[], lastReadAt:index===2?'2025-12-12T00:00:00Z':null,
+  }));
+  const series = {id:'preview-demo',kind:'source',sourceSeriesId:'40001',displayName:'测试系列',
+    members:chapters,memberIds:chapters.map(chapter=>chapter.id),resumeComicId:chapters[1].id};
   page.on('pageerror', error => errors.push(error.message));
   const profile = { id: 'test-uid', email:'reader@example.test', qq: '200001234', nickname: '山野来信', profileVersion: 1 };
   let mainProfile = null;
@@ -21,14 +29,10 @@ async function check(browser, assets, width, mobile) {
       return route.fulfill({ path: path.resolve('public/ukp.png'), contentType: 'image/png' });
     }
     if (name.startsWith('/api/')) {
-      if (name === '/api/account/main/captcha') {
-        return route.fulfill({json:{id:url.searchParams.get('purpose'),expiresIn:180,
-          image:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}});
-      }
+      assert.notEqual(name, '/api/account/main/captcha');
       if (name === '/api/account/main/email') {
         const body = request.postDataJSON();
-        assert.equal(body.captchaId, 'register');
-        assert.equal(body.captchaAnswer, 'X8F3');
+        assert.ok(!('captchaId' in body || 'captchaAnswer' in body));
         return route.fulfill({json:{sent:true}});
       }
       if (name === '/api/account/main') {
@@ -40,8 +44,7 @@ async function check(browser, assets, width, mobile) {
           const body = request.postDataJSON();
           if (body.purpose) assert.equal(body.code,'1234567-KWM');
           else {
-            assert.equal(body.captchaId,'login');
-            assert.equal(body.captchaAnswer,'J9KA');
+            assert.ok(!('captchaId' in body || 'captchaAnswer' in body));
           }
           mainProfile = {...profile, qq: null, nickname: ''};
         }
@@ -65,7 +68,7 @@ async function check(browser, assets, width, mobile) {
       if (name === '/api/provider/login') jmUser = request.postDataJSON().username;
       if (name === '/api/account/main/resume') return route.fulfill({ json: { available:true, profile: mainProfile } });
       const tables = {
-        '/api/comics': [], '/api/collections': [], '/api/library-series': [],
+        '/api/comics': chapters, '/api/collections': [], '/api/library-series': [series],
         '/api/provider/status': { available: true, authenticated: !!jmUser, username: jmUser },
         '/api/provider/login': { authenticated: !!jmUser, username: jmUser },
         '/api/downloads': { items: [] }, '/api/provider/favorites': { localComics: [], remoteItems: [], items: [] },
@@ -94,15 +97,30 @@ async function check(browser, assets, width, mobile) {
       await page.locator('#search-back').click();
       assert.equal(await input.inputValue(),'');
     }
+    if (!mobile) {
+      await page.locator('.nav-item[data-collection=""]').click();
+      await page.locator('.series-card[data-series-id="preview-demo"]').click();
+      const preview = page.locator('#series-dialog');
+      const chips = preview.locator('.series-chips');
+      await chips.waitFor();
+      assert.equal(await chips.locator('[data-online-mode="tag"]:visible').count(),2);
+      const chapterList = preview.locator('.source-series-chapter-list');
+      await preview.locator('.series-view-card').evaluate(el =>
+        Promise.all(el.getAnimations().map(animation => animation.finished)));
+      const height = await chapterList.evaluate(el => el.clientHeight);
+      await chips.locator('summary').click();
+      assert.equal(await chips.locator('[data-online-mode="tag"]:visible').count(),4);
+      assert.equal(await chips.locator('[data-online-mode="work"]:visible').count(),1);
+      assert.equal(await chapterList.evaluate(el => el.clientHeight),height);
+      await preview.locator('[data-close-modal="series-dialog"]').click();
+    }
     if (mobile) await page.locator('#mobile-nav-toggle').click();
     const card = page.locator('#account-dialog');
     await page.locator('#open-account').click();
     await card.locator('[data-main=register]').click();
     await card.locator('#account-email').fill(profile.email);
-    await card.locator('.human-check img').waitFor({state:'visible'});
-    await card.locator('#human-answer').fill('x8f3');
+    assert.equal(await card.locator('.human-check, #human-answer').count(), 0);
     await card.locator('[data-main=send]').click();
-    await card.locator('.human-check').waitFor({state:'hidden'});
     const otp = card.locator('#account-code');
     const paste = text => otp.evaluate((input, value) => {
       const transfer = new DataTransfer();
@@ -146,10 +164,17 @@ async function check(browser, assets, width, mobile) {
     assert(align < 1);
     await card.locator('.account-card').screenshot({ path: 'build/account-verified-' + width + '.png' });
     await card.locator('[data-main=signout]').click();
-    await card.locator('.human-check img').waitFor({state:'visible'});
+    assert.equal(await card.locator('.human-check, #human-answer').count(), 0);
     await card.locator('#account-email').fill(profile.email);
-    await card.locator('#human-answer').fill('j9ka');
     await card.locator('#account-main-password').fill('test password for login');
+    await card.locator('#account-main-form [type=submit]').click();
+    await card.locator('[data-main=signout]').click();
+    await card.locator('[data-main=reset]').click();
+    await card.locator('#account-email').fill('reset@example.test');
+    await card.locator('[data-main=send]').click();
+    await card.getByText(/若邮箱符合条件/).waitFor();
+    await card.locator('#account-code').fill('1234567-KWM');
+    await card.locator('#account-main-password').fill('test reset password');
     await card.locator('#account-main-form [type=submit]').click();
     await card.locator('[data-main=signout]').click();
     await card.locator('[data-mode=jm]').click();

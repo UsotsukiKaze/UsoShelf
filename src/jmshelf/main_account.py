@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from fastapi import Response, Body, Depends, HTTPException, Request, APIRouter
+from fastapi import Body, Depends, HTTPException, Request, APIRouter
 
 from .shelf_sync import ShelfReplica
 from .jm_session import SessionRecovery, expired, session_key
@@ -164,11 +164,6 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
                     else:
                         return {**snapshot(), "offline": True}
             return snapshot()
-
-    @router.get("/captcha")
-    def captcha(purpose: str, response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        return remote("/v1/captcha?" + urllib.parse.urlencode({"purpose": purpose}))
 
     @router.post("/email")
     def email(payload: dict = Body(...)):
