@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import Body, Depends, HTTPException, Request, APIRouter
 
+from . import __version__
 from .shelf_sync import ShelfReplica
 from .jm_session import SessionRecovery, expired, session_key
 
@@ -68,7 +69,10 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
     router = APIRouter(prefix="/api/account/main", dependencies=[Depends(guard)])
 
     def remote(path, method="GET", body=None, claim=None, token=None):
-        headers = {"Accept": "application/json"}
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": f"JmShelf/{__version__} {device_name}",
+        }
         data = None if body is None else json.dumps(body).encode()
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -82,9 +86,17 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
                 return json.load(response)
         except urllib.error.HTTPError as exc:
             try:
-                message = json.loads(exc.read(8192)).get("detail")
+                error = json.loads(exc.read(8192))
             except ValueError:
-                message = None
+                error = None
+            message = error.get("detail") if isinstance(error, dict) else None
+            if exc.code == 403 and isinstance(error, dict) and (
+                str(error.get("error_code")) == "1010" or error.get("error_name") == "browser_signature_banned"
+            ):
+                message = "账号请求被 Cloudflare 拦截（1010）"
+                ray = exc.headers.get("CF-Ray", "")
+                if ray:
+                    message += f"。联系维护者时请提供 Ray ID {ray}"
             raise HTTPException(exc.code if exc.code < 500 else 502,
                                 message if isinstance(message, str) else "请检查输入内容") from None
         except (OSError, ValueError):

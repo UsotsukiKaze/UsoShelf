@@ -1,4 +1,4 @@
-import { createMainAccount } from './main-account.js?v=2.1.1';
+import { createMainAccount } from './main-account.js?v=2.1.2';
 import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];

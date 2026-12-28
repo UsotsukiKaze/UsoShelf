@@ -1,0 +1,4 @@
+JmShelf 2.1.2
+
+• 修复 Cloudflare 误拦截 JmShelf 账号请求的问题。登录、邮箱验证与书架同步请求会明确标识客户端版本和平台。
+• 改进 Cloudflare 1010 错误提示，显示可用于查找拦截记录的 Ray ID。

@@ -1,6 +1,6 @@
 [project]
 name = "jmshelf"
-version = "2.1.1"
+version = "2.1.2"
 description = "Local-only Windows comic library and reader"
 requires-python = ">=3.11"
 dependencies = [

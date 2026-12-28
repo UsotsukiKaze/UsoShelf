@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from jmshelf import __version__
 from jmshelf.db import LibraryDatabase
 from jmshelf.main_account import install_main_account
 from jmshelf.shelf_sync import ShelfReplica
@@ -38,6 +39,7 @@ class Cloud:
         return {"revision": self.revision}
 
     def open(self, req, timeout):
+        assert req.get_header("User-agent") == f"JmShelf/{__version__} Windows"
         url = urlsplit(req.full_url)
         body = json.loads(req.data or b"{}")
         if url.path == "/v1/sessions":
