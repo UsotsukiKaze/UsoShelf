@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
+import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,7 +31,7 @@ from .downloads import DownloadQueue, ProgressCallback
 from .importer import inspect_comic_folder, scan_import_root
 from .provider import JmcomicProvider, QueryCancelled
 from .preferences import UiPreferences
-from .updates import SeriesUpdateChecker
+from .updates import SeriesUpdateChecker, add_online_chapters, online_subscription
 from .utils import find_images, is_image, normalize_plate, path_is_inside
 from .windows import hide_foreground_to_tray, minimize_foreground_window, pick_folder, pick_image_file, reveal_in_explorer, stop_tray_icon
 
@@ -278,7 +279,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             }
             if "stream_first_pages" in parameters:
                 keyword_args["stream_first_pages"] = 4 if progressive else 0
-            if progressive and len(selected_source_ids) == 1 and "lookup_hint" in parameters:
+            if len(selected_source_ids) == 1 and "lookup_hint" in parameters:
                 chapter = database.get_comic_by_source(selected_source_ids[0])
                 if chapter and str(chapter.get("seriesId") or chapter["sourceId"]) == source_id:
                     # The shelf already knows the exact next photo. Fetching the
@@ -397,6 +398,10 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         series = database.get_library_series(check["series"]["id"])
         if not series:
             raise ValueError("系列已被移除")
+        if online_subscription(series):
+            add_online_chapters(database, series, check["newItems"], resolved_data)
+            return {"tasks": [], "queuedCount": 0, "online": True, "outputPath": "",
+                    "queueKind": "online", "updateError": ""}
         cache_backed = bool(series.get("members")) and not any(
             member.get("rootPath") and member.get("storageKind") != "cache"
             for member in series["members"]
@@ -855,7 +860,11 @@ def create_app(data_root: Path | None = None) -> FastAPI:
                         return
 
             threading.Thread(target=watchdog, daemon=True).start()
-        yield
+        stop_keepalive = _app.state.start_keepalive()
+        try:
+            yield
+        finally:
+            keepalive_stopped = stop_keepalive()
         preview_cleanup_stop.set()
         preview_cleanup_thread.join(timeout=1)
         stop_tray_icon()
@@ -874,10 +883,13 @@ def create_app(data_root: Path | None = None) -> FastAPI:
         provider_stopped = provider.close()
         # A slow provider call may outlive the ASGI shutdown timeout. Its worker
         # still owns this connection, so do not close it underneath the thread.
-        if updates_stopped and caches_stopped and downloads_stopped and previews_stopped and provider_stopped:
+        if keepalive_stopped and updates_stopped and caches_stopped and downloads_stopped and previews_stopped and provider_stopped:
             database.close()
 
     app = FastAPI(title="JmShelf", version=__version__, lifespan=lifespan)
+    from .main_account import install_main_account
+    from .credentials import WindowsCredentialStore
+
     app.add_api_route("/api/online/cancel", cancel_online_query, methods=["POST"])
     app.state.database = database
     app.state.provider = provider
@@ -957,6 +969,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
 
     @app.get("/api/provider/status")
     async def provider_status(probe: bool = False):
+        app.state.wake_keepalive()
         if probe:
             try:
                 return await asyncio.to_thread(provider.probe)
@@ -970,7 +983,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/provider/login")
     def provider_logout():
-        return provider.logout()
+        return provider_disconnect()
 
     install_favorites(app, provider)
 
@@ -1108,14 +1121,9 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             cached = cached_metadata.get(album_id)
             if not cached:
                 continue
-            if not item.get("authors"):
-                item["authors"] = cached.get("authors", [])
-            if not item.get("tags"):
-                item["tags"] = cached.get("tags", [])
-            if not item.get("works"):
-                item["works"] = cached.get("works", [])
-            if not item.get("actors"):
-                item["actors"] = cached.get("actors", [])
+            for field in ("authors", "tags", "works", "actors"):
+                if cached.get(field):
+                    item[field] = list(dict.fromkeys([*cached[field], *(item.get(field) or [])]))
             if not item.get("description"):
                 item["description"] = cached.get("description", "")
             if not item.get("publishedAt"):
@@ -1737,6 +1745,25 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             database.ensure_source_series(str(comic["seriesId"]))
         return comic
 
+    @app.post("/api/comics/{comic_id}/metadata")
+    def complete_metadata(comic_id: str):
+        comic = database.get_comic(comic_id)
+        if not comic or not comic.get("sourceId"):
+            raise _error(404, "未找到在线作品")
+        album = comic.get("seriesId") or comic["sourceId"]
+        try:
+            manifest = provider.inspect_series(album)
+        except Exception as exc:
+            raise _error(502, "作品资料暂不可用") from exc
+        fields = {k: manifest[k] for k in ("authors", "works", "actors", "tags") if manifest.get(k)}
+        if fields:
+            with database.lock, database.connection:
+                updates = ", ".join(k + "_json=?" for k in fields)
+                database.connection.execute(
+                    "UPDATE comics SET " + updates + " WHERE coalesce(nullif(series_id,''),source_id)=?",
+                    [*(json.dumps(v, ensure_ascii=False) for v in fields.values()), album])
+        return fields
+
     @app.get("/api/comics/{comic_id}")
     def get_comic(comic_id: str):
         comic = database.get_comic(comic_id)
@@ -2167,6 +2194,7 @@ def create_app(data_root: Path | None = None) -> FastAPI:
             raise _error(404, "预览页面不存在")
         return FileResponse(target, media_type=mimetypes.guess_type(target.name)[0])
 
+    provider_disconnect = install_main_account(app, resolved_data, WindowsCredentialStore._protect, WindowsCredentialStore._unprotect, "Windows", database, provider)
     app.mount("/", StaticFiles(directory=PUBLIC_ROOT, html=True), name="public")
     return app
 

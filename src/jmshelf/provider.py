@@ -21,6 +21,9 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .credentials import WindowsCredentialStore
+from urllib.request import getproxies
+from .network import NetworkHealth
+from .jm_session import DetailUnavailable, SessionRecovery, expired, session_key
 from .db import LibraryDatabase
 from .utils import find_images, normalize_chapter_index, normalize_plate
 
@@ -317,7 +320,7 @@ class _PriorityQueryGate:
             }
 
 
-class JmcomicProvider:
+class JmcomicProvider(SessionRecovery):
     _PREVIEW_IMAGE_DOMAINS = (
         "cdn-msp.jmapiproxy1.cc",
         "cdn-msp2.jmapiproxy2.cc",
@@ -334,7 +337,8 @@ class JmcomicProvider:
             data_root / "jm-account.json",
             legacy_path=data_root / "jm-account.dat",
         )
-        self._lookup_cache: OrderedDict[tuple[str, bool], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._lookup_cache: OrderedDict[tuple[str, bool, frozenset[str] | None], tuple[float, dict[str, Any]]] = OrderedDict()
+        self._network = NetworkHealth()
         self._cache_lock = threading.RLock()
         self._cache_generation = 0
         self._query_cancel_local = threading.local()
@@ -354,8 +358,10 @@ class JmcomicProvider:
         self._login_restore_error = ""
         self._metadata_fetch_locks = weakref.WeakValueDictionary()
         self._metadata_clients = threading.local()
+        self._metadata_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="jm-tags")
         self._html_domain_lock = threading.Lock()
         self._html_discovery_retry_at = 0.0
+        self._html_cached = (0, None)
         self._metadata_failures: OrderedDict[str, float] = OrderedDict()
         self._cover_clients = threading.local()
         self._background_lock = threading.Lock()
@@ -405,6 +411,7 @@ class JmcomicProvider:
             self._metadata_failures.clear()
         with self._html_domain_lock:
             self._html_discovery_retry_at = 0.0
+        self._html_cached = (0, None)
 
     def set_activity_focus(self, scope: str) -> dict[str, Any]:
         selected = scope if scope in {"online", "library", "preview"} else "library"
@@ -482,6 +489,7 @@ class JmcomicProvider:
 
     def close(self, timeout: float = 2.0) -> bool:
         self._background_stop.set()
+        self._metadata_pool.shutdown(wait=False, cancel_futures=True)
         deadline = time.monotonic() + max(0.0, timeout)
         for thread in list(self._background_threads):
             thread.join(max(0.0, deadline - time.monotonic()))
@@ -492,8 +500,10 @@ class JmcomicProvider:
         self._enable_query_session(option)
         config = getattr(getattr(getattr(option, "client", None), "postman", None), "meta_data", None)
         if direct and config is not None:
-            config.proxies = {}
+            config.proxies = {"all": ""}
         timeout = config.get("timeout", 12) if config is not None else 12
+        if direct or self.database.get_setting("provider.proxy", "") == "direct":
+            timeout = (2.8, 4 if cover else 7)
         client = option.new_jm_client(timeout=timeout)
         if hasattr(client, "retry_times"):
             client.retry_times = min(int(client.retry_times), 0 if cover else 1)
@@ -539,22 +549,28 @@ class JmcomicProvider:
         self._enable_query_session(option)
         config = getattr(getattr(getattr(option, "client", None), "postman", None), "meta_data", None)
         if direct and config is not None:
-            config.proxies = {}
+            config.proxies = {"all": ""}
         timeout = config.get("timeout", 12) if config is not None else 12
+        if direct or self.database.get_setting("provider.proxy", "") == "direct":
+            timeout = (2.5, 4)
         # jmcomic's implicit HTML discovery creates its own transport, dropping
         # this application's proxy and timeout. Resolve through our transport
         # and serialize cold discovery across metadata workers.
         module = self._module()
         with self._html_domain_lock:
             domains = module.JmModuleConfig.DOMAIN_HTML_LIST
+            if not domains and self._html_cached[0] > time.monotonic():
+                domains = self._html_cached[1]
             if not domains:
                 if time.monotonic() < self._html_discovery_retry_at:
                     raise RuntimeError("JM 网页域名暂不可用，稍后重试")
                 postman_config = deepcopy(option.client.postman.src_dict)
+                postman_config["meta_data"].pop("cookies", None)
                 postman_config["meta_data"]["timeout"] = timeout
                 postman = module.Postmans.create(data=postman_config)
                 try:
                     domains = [module.JmModuleConfig.get_html_domain(postman)]
+                    self._html_cached = (time.monotonic() + 900, domains)
                 except Exception:
                     self._html_discovery_retry_at = time.monotonic() + 60
                     raise
@@ -578,7 +594,7 @@ class JmcomicProvider:
             config["type"] = "curl_cffi_session"
 
     def _proxy_is_explicit(self) -> bool:
-        return bool(self.database.get_setting("provider.proxy", "").strip())
+        return bool(self.database.get_setting("provider.proxy", "").strip()) or not ({"http", "https", "all"} & getproxies().keys())
 
     def _record_connection(self, reachable: bool, error: Exception | None = None) -> None:
         with self._connection_lock:
@@ -586,12 +602,14 @@ class JmcomicProvider:
             self._connection_error = "" if reachable or error is None else str(error)
             self._connection_checked_at = datetime.now(UTC).isoformat()
 
-    def _run_query(self, operation: Callable[[Any], Any], *, cover: bool = False):
+    def _run_query(self, operation: Callable[[Any], Any], *, cover: bool = False, retry_direct: bool = True):
         """Run a JM request and bypass an unusable system proxy when safe."""
         try:
             result = operation(self._new_query_client(cover=cover))
         except Exception as first_error:
-            if self._proxy_is_explicit():
+            if expired(first_error) or isinstance(first_error, DetailUnavailable):
+                raise
+            if not retry_direct or self._proxy_is_explicit():
                 self._record_connection(False, first_error)
                 raise
             try:
@@ -655,6 +673,31 @@ class JmcomicProvider:
         if callable(fetch_detail):
             return fetch_detail(source_id, self._complete_album_class())
         return client.get_album_detail(source_id)
+
+    def _album_with_tags(self, client, source_id, *, web=True):
+        album = self._get_album_detail(client, source_id)
+        if getattr(album, "tags", None) or getattr(client, "client_key", None) != "api":
+            return album
+        # Some multi-chapter API responses omit the album taxonomy. One
+        # lightweight chapter request can recover it without downloading images.
+        episodes = self._episode_list(album)
+        if episodes:
+            try:
+                first = client.get_photo_detail(str(episodes[0][0]), False, False)
+                if first.tags:
+                    album.tags = first.tags
+            except Exception:
+                pass
+        if web and not getattr(album, "tags", None):
+            try:
+                detail = self._new_html_client().get_album_detail(source_id)
+                if str(detail.id) == str(album.id):
+                    for field in ("works", "actors", "authors", "tags"):
+                        if getattr(detail, field, None):
+                            setattr(album, field, getattr(detail, field))
+            except Exception:
+                pass  # A blocked website must not hide a valid chapter manifest.
+        return album
 
     def _episode_list(self, album) -> list[tuple]:
         episodes = getattr(album, "episode_list", None) or []
@@ -733,11 +776,12 @@ class JmcomicProvider:
         option = jmcomic.JmOption.default()
         proxy = self.database.get_setting("provider.proxy", "").strip()
         if proxy:
-            option.client.postman.meta_data.proxies = proxy
+            option.client.postman.meta_data.proxies = {"all": ""} if proxy == "direct" else proxy
+        self._network.discover(jmcomic, option.client.postman.meta_data.get("proxies") if proxy else None)
         account = self.credentials.load()
         cookies = account.get("cookies") if account else None
         if isinstance(cookies, dict) and cookies:
-            option.update_cookies(cookies)
+            self.apply_identity(option, account)
         else:
             # The mobile API only checks whether a cookie jar is present. If it
             # is empty jmcomic performs a blocking /setting request for every
@@ -753,7 +797,8 @@ class JmcomicProvider:
             def compatible_new_jm_client(*args: Any, **kwargs: Any) -> Any:
                 # Apply to every API client this Option creates, including the
                 # downloader's chapter clients, without patching jmcomic globally.
-                return self._enable_api_bom_compat(new_jm_client(*args, **kwargs))
+                client = self._enable_api_bom_compat(new_jm_client(*args, **kwargs))
+                return self.protect_details(self._network.attach(client, proxy or "auto"), account)
 
             option.new_jm_client = compatible_new_jm_client
         return option
@@ -802,8 +847,8 @@ class JmcomicProvider:
     def auth_status(self) -> dict[str, Any]:
         account = self.credentials.load()
         username = str(account.get("username") or "") if account else ""
-        cookies = account.get("cookies") if account else None
-        authenticated = bool(username and isinstance(cookies, dict) and cookies)
+        key = session_key(account)
+        authenticated = bool(key and key != self._rejected_session)
         return {"authenticated": authenticated, "username": username if authenticated else ""}
 
     def login(self, username: Any, password: Any) -> dict[str, Any]:
@@ -812,9 +857,11 @@ class JmcomicProvider:
         if not clean_username or not clean_password:
             raise ValueError("请输入账号和密码")
         with self._login_lock:
-            client, response = self._run_query(
-                lambda query_client: (query_client, query_client.login(clean_username, clean_password))
-            )
+            def submit(client):
+                client.retry_times = 0
+                return client, client.login(clean_username, clean_password)
+
+            client, response = self._run_query(submit, retry_direct=False)
             cookies = dict(client["cookies"] or {})
             if not cookies.get("AVS"):
                 raise RuntimeError("登录失败，服务端未返回有效会话")
@@ -824,8 +871,12 @@ class JmcomicProvider:
                 "username": saved_username,
                 "password": clean_password,
                 "cookies": cookies,
+                **self.api_identity(client),
                 "updatedAt": datetime.now(UTC).isoformat(),
             })
+            self._rejected_session = None
+            self._checked_session = session_key(self.credentials.load())
+            self._probe_after = self._renew_after = time.monotonic() + 60
             self.invalidate_cache()
             return self.auth_status()
 
@@ -842,7 +893,11 @@ class JmcomicProvider:
             if not username or not password:
                 return {"attempted": False, "restored": False, **self.auth_status()}
             try:
-                status = self.login(username, password)
+                if session_key(account):
+                    self.ensure_session(session_key(account))
+                    status = self.auth_status()
+                else:
+                    status = self.login(username, password)
             except Exception as exc:
                 return {
                     "attempted": True,
@@ -883,6 +938,8 @@ class JmcomicProvider:
     def logout(self) -> dict[str, Any]:
         with self._login_lock:
             self.credentials.clear()
+            self._rejected_session = self._checked_session = None
+            self._probe_after = self._renew_after = 0
             self.invalidate_cache()
             return self.auth_status()
 
@@ -898,6 +955,7 @@ class JmcomicProvider:
         # rather than racing the background login with a stale saved session.
         self._login_restore_done.wait(timeout=30)
         with self._login_lock:
+            expected = session_key(self.credentials.load())
             account = self.auth_status()
             generation = self._cache_generation
         if not account["authenticated"]:
@@ -938,20 +996,17 @@ class JmcomicProvider:
             try:
                 first_page, page_count, pages = read_pages()
             except Exception as exc:
-                if "401" in str(exc):
+                if expired(exc):
                     with self._cache_lock:
                         self._favorites_cache = None
-                    restored = self.restore_login()
-                    if restored.get("restored"):
-                        if self.auth_status().get("username") != username:
-                            raise ValueError("登录账号已变化，请重新读取收藏")
-                        generation = self._cache_generation
-                        try:
-                            first_page, page_count, pages = read_pages()
-                        except Exception as retry_exc:
-                            raise ValueError("JM 登录会话已失效，请重新登录") from retry_exc
-                    else:
-                        raise ValueError("JM 登录会话已失效，请重新登录") from exc
+                    try:
+                        self.ensure_session(expected, rejected=True)
+                    except ValueError as failure:
+                        raise ValueError("JM 登录会话已失效，请重新登录") from failure
+                    if self.auth_status().get("username") != username:
+                        raise ValueError("登录账号已变化，请重新读取收藏")
+                    generation = self._cache_generation
+                    first_page, page_count, pages = read_pages()
                 else:
                     raise
 
@@ -1830,14 +1885,15 @@ class JmcomicProvider:
         # every local-library startup competes with the user's first query.
 
     @staticmethod
-    def metadata_is_fresh(metadata: dict[str, Any] | None) -> bool:
+    def metadata_is_fresh(metadata: dict[str, Any] | None, *, chapters: bool = False) -> bool:
         if not metadata or not metadata.get("detailsComplete") or not metadata.get("episodeManifest"):
             return False
         try:
             fetched = datetime.fromisoformat(str(metadata.get("fetchedAt") or "").replace("Z", "+00:00"))
             if fetched.tzinfo is None:
                 fetched = fetched.replace(tzinfo=UTC)
-            return timedelta(0) <= datetime.now(UTC) - fetched <= timedelta(minutes=30)
+            ttl = timedelta(minutes=30) if chapters else timedelta(days=3) if metadata.get("tags") else timedelta(minutes=10)
+            return timedelta(0) <= datetime.now(UTC) - fetched <= ttl
         except ValueError:
             return False
 
@@ -1892,7 +1948,10 @@ class JmcomicProvider:
                         return source_id, cached
                 try:
                     with self._query_slot(background=background, cancel_event=cancel_event):
-                        album = client_for_thread().get_album_detail(source_id)
+                        if self.database.get_setting("provider.proxy", "") == "direct":
+                            album = self._album_with_tags(self._new_query_client(), source_id)
+                        else:
+                            album = client_for_thread().get_album_detail(source_id)
                 except QueryCancelled:
                     raise
                 except Exception as first_error:
@@ -1900,7 +1959,7 @@ class JmcomicProvider:
                     # website must not hide tags available from the mobile API.
                     try:
                         with self._query_slot(background=background, cancel_event=cancel_event):
-                            album = self._run_query(lambda client: self._get_album_detail(client, source_id))
+                            album = self._run_query(lambda client: self._album_with_tags(client, source_id, web=False))
                     except QueryCancelled:
                         raise
                     except Exception as direct_error:
@@ -1937,19 +1996,21 @@ class JmcomicProvider:
                 stored = self.database.upsert_online_metadata(metadata)
                 return source_id, stored or metadata
 
-        if len(missing) == 1:
-            try:
-                fetch(missing[0])
-            except QueryCancelled:
-                raise
-            except Exception:
-                pass
-        elif missing:
-            with ThreadPoolExecutor(max_workers=min(6, len(missing)), thread_name_prefix="jm-online-metadata") as executor:
-                futures = [executor.submit(fetch, source_id) for source_id in missing]
+        if missing:
+            if len(missing) == 1 and not background:
+                try:
+                    fetch(missing[0])
+                except QueryCancelled:
+                    raise
+                except Exception:
+                    pass
+            else:
+                futures = [self._metadata_pool.submit(fetch, source_id) for source_id in missing]
                 for future in as_completed(futures):
                     try:
                         future.result()
+                    except QueryCancelled:
+                        raise
                     except Exception:
                         continue
         return {"items": [{**item, "metadataFresh": self.metadata_is_fresh(item)}
@@ -1960,6 +2021,8 @@ class JmcomicProvider:
         proxy = str(value or "").strip()
         if not proxy:
             return ""
+        if proxy.casefold() == "direct":
+            return "direct"
         if "://" not in proxy:
             proxy = f"http://{proxy}"
         parsed = urlparse(proxy)
@@ -2063,6 +2126,9 @@ class JmcomicProvider:
         photo_id, episode_index, _episode_name = episode[:3]
         # Scramble parameters are only needed when downloading/decoding pages.
         photo = photo if photo is not None else client.get_photo_detail(str(photo_id), False, False)
+        chapter_tags = getattr(photo, "tags", None)
+        if not getattr(album, "tags", None) and chapter_tags:
+            album.tags = chapter_tags
         photo.from_album = album
         if defer_covers:
             cover_path = self._cached_cover(str(photo.id)) or self.data_root / "covers" / "chapters" / f"{photo.id}.jpg"
@@ -2105,16 +2171,17 @@ class JmcomicProvider:
             cached_items = self.database.get_online_metadata([source_id])
             cached = cached_items[0] if cached_items else None
             cached_manifest = list((cached or {}).get("episodeManifest") or [])
-            if cached_manifest and not fresh and self.metadata_is_fresh(cached):
+            if cached_manifest and not fresh and self.metadata_is_fresh(cached, chapters=True):
                 return {
                     "seriesId": source_id,
                     "seriesTitle": str(cached.get("title") or f"JM{source_id}"),
                     "updatedAtSource": str(cached.get("updatedAtSource") or ""),
                     "itemCount": len(cached_manifest),
                     "items": cached_manifest,
+                    **{k: cached.get(k) for k in ("authors", "tags", "works", "actors", "description", "publishedAt")},
                 }
             with self._query_slot(background=background):
-                album = self._run_query(lambda client: self._get_album_detail(client, source_id))
+                album = self._run_query(lambda client: self._album_with_tags(client, source_id))
             manifest = self._series_manifest(album)
             items = manifest.get("items") or []
             dated = bool(self._search_date(getattr(album, "pub_date", "")) or self._search_date(getattr(album, "update_date", "")))
@@ -2134,7 +2201,8 @@ class JmcomicProvider:
                 "detailsComplete": dated,
                 "fetchedAt": datetime.now(UTC).isoformat() if dated else str((cached or {}).get("fetchedAt") or ""),
             })
-            return manifest
+            return {**manifest, **{k: self._search_list(getattr(album, k, [])) for k in ("authors", "tags", "works", "actors")},
+                    "description": str(getattr(album, "description", "") or ""), "publishedAt": self._search_date(getattr(album, "pub_date", ""))}
 
     def preview_manifest_hint(self, raw_plate: Any, raw_chapter: Any = None) -> dict[str, Any]:
         """Build a preview lookup without waiting for album metadata.
@@ -2183,11 +2251,12 @@ class JmcomicProvider:
             "previewOptimistic": not bool(manifest or first_photo_id),
         }
 
-    def lookup(self, raw_plate: Any, *, defer_covers: bool = False, fresh: bool = False) -> dict[str, Any]:
+    def lookup(self, raw_plate: Any, *, defer_covers: bool = False, fresh: bool = False,
+               selected_ids: frozenset[str] | None = None) -> dict[str, Any]:
         source_id = normalize_plate(raw_plate)
         if not source_id:
             raise ValueError("请输入至少 3 位数字的车牌")
-        key = (source_id, defer_covers)
+        key = (source_id, defer_covers, selected_ids)
         with self._lookup_locks[hash(key) % len(self._lookup_locks)]:
             with self._cache_lock:
                 cached = self._lookup_cache.get(key)
@@ -2196,13 +2265,15 @@ class JmcomicProvider:
                     return deepcopy(cached[1])
                 generation = self._cache_generation
             try:
-                result = self._lookup_uncached(source_id, defer_covers)
+                result = self._lookup_uncached(source_id, defer_covers, selected_ids=selected_ids)
             except Exception as first_error:
+                if expired(first_error) or isinstance(first_error, DetailUnavailable):
+                    raise
                 if self._proxy_is_explicit():
                     self._record_connection(False, first_error)
                     raise
                 try:
-                    result = self._lookup_uncached(source_id, defer_covers, direct=True)
+                    result = self._lookup_uncached(source_id, defer_covers, direct=True, selected_ids=selected_ids)
                 except Exception as direct_error:
                     self._record_connection(False, direct_error)
                     raise direct_error from first_error
@@ -2215,7 +2286,8 @@ class JmcomicProvider:
                         self._lookup_cache.popitem(last=False)
             return result
 
-    def _lookup_uncached(self, source_id: str, defer_covers: bool, *, direct: bool = False) -> dict[str, Any]:
+    def _lookup_uncached(self, source_id: str, defer_covers: bool, *,
+                         selected_ids: frozenset[str] | None = None, direct: bool = False) -> dict[str, Any]:
         clients = threading.local()
 
         def client_for_thread():
@@ -2260,6 +2332,11 @@ class JmcomicProvider:
             matching = [episode for episode in episodes if str(episode[0]) == source_id]
             selected = matching if matching and source_id != first_photo_id else episodes
 
+            if selected_ids is not None:
+                selected = [ep for ep in episodes if str(ep[0]) in selected_ids]
+                if {str(ep[0]) for ep in selected} != selected_ids or not selected:
+                    raise DetailUnavailable("作品目录中找不到指定章节，请刷新详情")
+
             def fetch_metadata(episode):
                 photo = queried_photo if queried_photo is not None and str(episode[0]) == source_id else None
                 with self._query_slot():
@@ -2276,7 +2353,7 @@ class JmcomicProvider:
             "seriesId": series_id,
             "seriesTitle": str(album.title),
             "items": items,
-            "itemCount": len(items),
+            "itemCount": len(episodes) if selected_ids is not None else len(items),
         }
 
     def download(
@@ -2301,7 +2378,9 @@ class JmcomicProvider:
         output.mkdir(parents=True, exist_ok=True)
         if progress:
             progress({"phase": "读取作品信息", "progress": 2})
-        lookup = deepcopy(lookup_hint) if lookup_hint else self.lookup(source_id, defer_covers=True)
+        requested = None if selected_source_ids is None else frozenset(map(str, selected_source_ids))
+        lookup = deepcopy(lookup_hint) if lookup_hint else self.lookup(
+            source_id, defer_covers=True, selected_ids=requested)
         if selected_source_ids is not None:
             selected = {str(item) for item in selected_source_ids if str(item)}
             lookup = {
@@ -2446,6 +2525,8 @@ class JmcomicProvider:
                     stop_hedge = threading.Event()
 
                     def request_on_domain(domain):
+                        if domain != domains[0] and stop_hedge.wait(.55):
+                            return None
                         # A two-node hedge consumes two actual network lanes.
                         # Keep the losing request accounted for even after the
                         # winning page is ready for the reader.
@@ -2530,6 +2611,8 @@ class JmcomicProvider:
                                 if fast_preview
                                 else self.client.get_photo_detail(requested_photo_id)
                             )
+                        except DetailUnavailable:
+                            raise
                         except Exception:
                             if attempt == 2:
                                 raise

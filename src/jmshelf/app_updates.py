@@ -96,7 +96,9 @@ class AppUpdateManager:
     def _opener(self) -> urllib.request.OpenerDirector:
         proxy = str(self.proxy_getter() or "").strip()
         handlers: list[Any] = []
-        if proxy:
+        if proxy == "direct":
+            handlers.append(urllib.request.ProxyHandler({}))
+        elif proxy:
             handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
         return urllib.request.build_opener(*handlers)
 

@@ -127,7 +127,8 @@ def test_jmonline_search_recommendations_and_library_sort_are_wired() -> None:
     assert 'value="unread"' in html
     assert "fetchOnlinePage('/api/online/search'" in javascript
     assert "/api/online/recommendations?${params}" in javascript
-    assert "metadataQueue.splice(0, 3)" in javascript
+    assert "online.metadataActive < 4" in javascript
+    assert "hydrateOnlineMetadataBatch([sourceId], priority).finally" in javascript
     assert "body: { albumIds, priority, requestToken }" in javascript
     assert "IntersectionObserver" in javascript
     assert "rootMargin: '900px 0px'" in javascript

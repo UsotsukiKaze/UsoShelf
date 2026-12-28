@@ -69,6 +69,7 @@ function extract(first, next) { return source.slice(source.indexOf(first), sourc
     state: { provider: { authenticated: true }, jmFavoritesRequestId: 0, activeCollection: 'jm-favorites' },
     $: (key) => { if (!favoriteNodes.has(key)) favoriteNodes.set(key, { value: '', textContent: '' }); return favoriteNodes.get(key); },
     setBusy() {}, renderLibrary() {}, remoteFavoriteComic: (item) => ({ id: item.albumId }),
+    favoritesUI: {folder:()=>'',absorb:()=>{},refresh:()=>{}},
     api: async (url) => {
       if (url === '/api/provider/favorites/state') return [];
       const page = Number(new URL(url, 'http://localhost').searchParams.get('page'));

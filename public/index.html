@@ -17,8 +17,9 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=2.0.1">
-  <link rel="stylesheet" href="/favorites.css?v=2.0.1">
+  <link rel="stylesheet" href="/styles.css?v=2.1.0">
+  <link rel="stylesheet" href="/favorites.css?v=2.1.0">
+  <link rel="stylesheet" href="/account.css">
 </head>
 <body>
   <div id="launch-screen" role="status">
@@ -65,12 +66,12 @@
 
     <main class="main-content">
       <header class="topbar" data-native-drag-region>
-        <label class="search-box">
+        <button type="button" id="search-back" class="search-arrow hidden" aria-label="返回"><span class="icon icon-arrow-left"></span></button>
+        <div class="search-box">
           <span class="icon icon-search" aria-hidden="true"></span>
           <input id="search-input" type="search" aria-label="搜索书架" placeholder="搜索书名、作者、标签或车牌…" autocomplete="off">
-          <kbd>Ctrl K</kbd>
-        </label>
-        <button id="online-submit" type="submit" form="online-search-form" class="button primary hidden">搜索</button>
+          <button id="online-submit" class="search-arrow" aria-label="转到" title="转到 · Enter" type="submit" form="online-search-form"><span class="icon icon-arrow-right"></span></button>
+        </div>
         <button id="quick-add-ball" class="button primary quick-add-ball" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="打开添加菜单" title="快捷添加"><span class="icon icon-plus" aria-hidden="true"></span></button>
         <div id="download-queue-anchor" class="download-queue-anchor hidden">
           <button type="button" id="queue-toggle" class="icon-button" aria-label="下载队列" aria-controls="download-queue-panel" aria-expanded="false" title="下载队列"><span class="icon icon-download" aria-hidden="true"></span></button>
@@ -332,7 +333,7 @@
       <button type="button" class="icon-button modal-close" data-close-modal="settings-dialog" aria-label="关闭信息源设置"><span class="icon icon-close" aria-hidden="true"></span></button>
       <h2 id="settings-title">JmShelf 设置</h2>
       <label class="field"><span>默认下载目录</span><div class="field-action"><input id="download-path" placeholder="未设置时下载前询问"><button class="button ghost dialog-icon-button" type="button" id="select-download-path" aria-label="选择下载目录" title="选择下载目录"><span class="icon icon-folder" aria-hidden="true"></span></button></div></label>
-      <label class="field"><span>网络代理（可选）</span><input id="proxy-address" placeholder="例如 http://127.0.0.1:7890"></label>
+      <label class="field"><span>JM 网络（留空自动，direct 直连）</span><input id="proxy-address" list="jm-network" placeholder="自动 / direct / 代理地址"><datalist id="jm-network"><option value="direct">直连</option></datalist></label>
       <section class="settings-shortcuts rating-setting">
         <div><strong id="rating-label">仅显示非 H 作品</strong><small>按标签筛选，优先使用作品详情中的手动标记</small></div>
         <button type="button" id="sanity-mode" role="switch" aria-checked="false" aria-labelledby="rating-label"></button>
@@ -353,15 +354,74 @@
 
   <div id="account-dialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-hidden="true">
     <div class="modal-card account-card">
-      <button type="button" class="icon-button modal-close" data-close-modal="account-dialog" aria-label="关闭 JM 登录"><span class="icon icon-close" aria-hidden="true"></span></button>
-      <h2 id="account-title">JM 登录</h2>
-      <div class="account-block">
-        <div class="account-heading"><span>账号状态</span><small id="account-status">未登录</small></div>
-        <div class="account-fields"><input id="account-username" autocomplete="username" placeholder="账号"><input id="account-password" type="password" autocomplete="current-password" placeholder="密码"></div>
-        <div class="account-actions"><button class="button ghost" type="button" id="account-logout"><span class="icon icon-close" aria-hidden="true"></span>退出登录</button><button class="button primary" type="button" id="account-login"><span class="icon icon-user" aria-hidden="true"></span>登录</button></div>
-        <p>账号、密码与会话保存在本机数据目录，启动后直接读取。</p>
+      <button type="button" class="icon-button modal-close" data-close-modal="account-dialog" aria-label="关闭账号面板"><span class="icon icon-close" aria-hidden="true"></span></button>
+      <div class="account-hero">
+        <span class="account-portrait"><span class="icon icon-user" aria-hidden="true"></span></span>
+        <h2 id="account-title">登录 JM</h2>
+        <p id="account-status" aria-live="polite"></p>
       </div>
-      <details class="login-note"><summary>登录信息如何保存？</summary><p>登录信息以可读 JSON 保存在本机 <code>jm-account.json</code>；不会上传到 JmShelf 之外的服务。</p></details>
+      <div class="account-tabs hidden" role="group" aria-label="登录方式">
+        <button type="button" data-mode="email">JmShelf</button>
+        <button type="button" data-mode="jm">仅登录 JM</button>
+      </div>
+      <section id="account-main-panel" class="hidden">
+        <form id="account-main-form" class="account-fields">
+          <input id="account-email" type="email" aria-label="邮箱" autocapitalize="none" autocomplete="username" placeholder="邮箱地址" maxlength="254" required>
+          <div class="human-check hidden">
+            <input id="human-answer" aria-label="图形验证码，不区分大小写" autocomplete="off" autocapitalize="characters" autocorrect="off" placeholder="图形验证码" maxlength="4" spellcheck="false">
+            <button type="button" data-main="captcha" title="换一张" aria-label="更换图形验证码">
+              <img alt="" hidden><span>换一张</span>
+            </button>
+          </div>
+          <div class="mail-verify hidden">
+            <label class="mail-code">
+              <span aria-hidden="true">JM -</span>
+              <input id="account-code" aria-label="邮箱验证码，输入 JM 后的数字和字母，共 10 位" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" pattern="[0-9]{1,7}-[A-HJ-NP-Z]{3,9}" placeholder="数字和字母" maxlength="24" spellcheck="false">
+            </label>
+            <button type="button" data-main="send">获取验证码</button>
+          </div>
+          <input id="account-main-password" type="password" aria-label="JmShelf 密码" autocomplete="current-password" placeholder="密码" maxlength="128" required>
+          <button type="submit" class="button primary account-primary">登录</button>
+          <div class="account-links">
+            <button type="button" data-main="register">注册账号</button>
+            <button type="button" data-main="reset">忘记密码</button>
+            <button type="button" data-main="email">返回登录</button>
+          </div>
+        </form>
+        <div id="account-signed-in" class="hidden">
+          <button type="button" class="identity-option" data-main="sync"><span>云端书架</span><small id="sync-label">设置同步</small></button>
+          <button type="button" class="identity-option" data-main="bind-jm"><span>JM 账号</span><small id="linked-jm">关联</small></button>
+          <button type="button" class="identity-option" data-main="bind-qq"><span>QQ 资料</span><small id="linked-qq">通过 UBot 绑定</small></button>
+          <div class="account-links"><button type="button" data-main="signout">退出主账号</button></div>
+        </div>
+        <section id="account-bind-qq" class="hidden">
+          <p class="account-instruction">私聊 UBot 发送以下指令，再按提示确认。</p>
+          <button id="account-command" type="button" data-main="copy" title="复制指令"><code></code><span class="icon icon-copy" aria-hidden="true"></span></button>
+          <p id="account-challenge-status"></p>
+          <div class="account-links"><button type="button" data-main="unlink-qq">解除 QQ 绑定</button><button type="button" data-main="home">返回</button></div>
+        </section>
+        <section id="account-sync" class="hidden">
+          <p class="account-instruction" id="sync-intro"></p>
+          <div class="account-fields">
+            <input id="sync-key" aria-label="书架同步密钥" type="password" autocomplete="off" placeholder="已有书架请填写密钥，首台留空">
+            <button type="button" data-main="enable" class="button primary account-primary">合并并同步</button>
+          </div>
+          <div class="account-links"><button type="button" data-main="key">复制同步密钥</button><button type="button" data-main="disable">关闭同步</button><button type="button" data-main="home">返回</button></div>
+        </section>
+      </section>
+      <section id="account-jm-panel">
+        <form class="account-fields" id="account-jm-form">
+          <input id="account-username" aria-label="JM 用户名" autocomplete="username" autocapitalize="none" placeholder="JM 用户名" required>
+          <input id="account-password" aria-label="JM 密码" type="password" autocomplete="current-password" placeholder="JM 密码" required>
+          <button class="button primary account-primary" type="submit" id="account-login">登录</button>
+        </form>
+        <div class="account-links">
+          <button type="button" id="account-logout">退出 JM</button>
+          <button type="button" data-main="unlink-jm">解除关联</button>
+          <button type="button" data-main="home">返回</button>
+        </div>
+      </section>
+      <p id="account-notice" class="hidden" role="status"></p>
     </div>
   </div>
 
@@ -511,6 +571,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=2.0.1"></script>
+  <script type="module" src="/app.js?v=2.1.0"></script>
 </body>
 </html>

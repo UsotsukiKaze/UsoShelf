@@ -2263,3 +2263,13 @@ html[data-theme=light] #series-builder-form {--series-accent:#934a20}
 #detail-drawer.is-remote-favorite #detail-online-latest {grid-area:2/2/3/-1;width:calc(100% - 4px);justify-self:end}
 #detail-drawer:not(.is-remote-favorite) .detail-actions .jm-heart {height:40px}
 #detail-drawer:not(.is-remote-favorite) #detail-rematch {width:44px;height:40px}
+
+.source-series-hero-info > .series-chips {display:grid;gap:6px;max-height:155px;overflow:auto;overscroll-behavior:contain}
+.series-chips section {display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.series-chips small {font-size:12px;opacity:.78}
+.series-chips .chip {font-size:12px;max-width:100%;white-space:normal;overflow-wrap:anywhere;cursor:pointer;animation-delay:0s}
+
+.topbar .search-arrow {display:inline-grid;place-items:center;width:32px;height:32px;flex:none;padding:0;color:var(--secondary);background:none;border:0;box-shadow:none;cursor:pointer}
+.topbar .search-arrow:hover {color:var(--accent);transform:translateX(1px)}
+.topbar .search-arrow .icon {width:17px;height:17px}
+.topbar .search-arrow.hidden {display:none}

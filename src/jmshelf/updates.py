@@ -13,6 +13,31 @@ from .provider import JmcomicProvider
 from .utils import normalize_chapter_index
 
 
+def online_subscription(series):
+    # One synced chapter keeps updates shelf-only, even alongside older local downloads.
+    return any(member.get("sourceStatus") == "online" and
+               (not member.get("rootPath") or member.get("storageKind") == "cache")
+               for member in series["members"])
+
+
+def add_online_chapters(database, series, chapters, data_root):
+    if not chapters:
+        return
+    with database.lock:
+        first = series["members"][0]
+        for item in chapters:
+            source = str(item["sourceId"])
+            if database.get_comic_by_source(source):
+                continue
+            database.upsert_comic({
+                "sourceId": source, "title": item["title"], "chapterIndex": item["chapterIndex"],
+                "seriesId": series["sourceSeriesId"], "seriesTitle": series["displayName"],
+                "sourceStatus": "online", "authors": first["authors"], "tags": first["tags"],
+                "coverPath": str(data_root / "covers" / "chapters" / (source + ".jpg")),
+            })
+        database.ensure_source_series(series["sourceSeriesId"])
+
+
 class SeriesUpdateChecker:
     """Startup and daily metadata-only checks for source-backed library series."""
 

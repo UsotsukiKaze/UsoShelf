@@ -337,6 +337,11 @@ class LibraryDatabase:
         existing = self.get_comic(data.get("id", "")) if data.get("id") else None
         if existing is None and data.get("sourceId"):
             existing = self.get_comic_by_source(str(data["sourceId"]))
+        # Temporary reader cache must not turn an online subscription into a download.
+        if (existing and existing["sourceStatus"] == "online"
+                and data.get("storageKind", existing["storageKind"]) in {"remote", "cache"}
+                and data.get("sourceStatus") == "matched"):
+            data = {**data, "sourceStatus": "online"}
         if preserve_storage and existing and existing.get("rootPath"):
             incoming_kind = data.get("storageKind")
             saved = existing.get("storageKind") in {"local", "download"}

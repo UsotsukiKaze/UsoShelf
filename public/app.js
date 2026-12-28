@@ -1,3 +1,4 @@
+import { createMainAccount } from './main-account.js';
 import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -558,7 +559,7 @@ $('.topbar').addEventListener('dblclick', (event) => {
 });
 
 const favoritesUI = createFavorites({
-  state, api, toast, openAccount, reload: () => loadJmFavorites({refresh:true, internal:true})
+  state, api, toast, openAccount: () => openAccount('jm'), reload: () => loadJmFavorites({refresh:true, internal:true})
 })
 
 async function api(url, options = {}) {
@@ -569,7 +570,11 @@ async function api(url, options = {}) {
   }
   const response = await fetch(url, config);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  if (!response.ok) throw Object.assign(new Error(data.error || `请求失败 (${response.status})`), { status: response.status });
+  if (options.method && /^(POST|PATCH|DELETE|PUT)$/i.test(options.method) &&
+      /^\/api\/(comics|library-series|collections)(\/|$)/.test(url) && !url.endsWith('/metadata')) {
+    window.dispatchEvent(new Event('shelf-changed'));
+  }
   return data;
 }
 
@@ -707,6 +712,7 @@ function openModal(id) {
 }
 
 function closeModal(id, result = false) {
+  if (id === 'account-dialog' && !mainAccount.close()) return;
   const modal = document.getElementById(id);
   if (!modal || modal.classList.contains('hidden') || modal.classList.contains('is-closing')) return;
   const finish = () => {
@@ -834,7 +840,7 @@ function setBusy(button, busy, label = '处理中…') {
   if (busy) {
     button.dataset.oldHtml ??= button.innerHTML;
     button.setAttribute('aria-busy', 'true');
-    if (button.matches('.dialog-icon-button, .download-retry, #series-refresh')) {
+    if (button.matches('.dialog-icon-button, .download-retry, #series-refresh, #online-submit')) {
       button.innerHTML = icon('refresh');
     } else {
       button.textContent = label;
@@ -956,8 +962,9 @@ async function loadJmFavorites({ refresh = false, internal = false, page = 1 } =
     setBusy(moreButton, false);
   }
   if (requestId === state.jmFavoritesRequestId) {
-    if (page > 1 && !refresh && state.jmFavorites?.folder === favorites.folder && state.jmFavorites?.username === favorites.username && state.jmFavorites?.searchQuery === search) {
+    if ((page > 1 || state.jmFavorites?.page > 1) && !refresh && state.jmFavorites?.folder === favorites.folder && state.jmFavorites?.username === favorites.username && state.jmFavorites?.searchQuery === search) {
       const previous = state.jmFavorites;
+      if (page === 1) Object.assign(favorites,{page:previous.page,hasMore:previous.hasMore});
       for (const [key, id] of [['items', 'albumId'], ['remoteItems', 'albumId'], ['localComics', 'id']]) {
         favorites[key] = [...new Map([...(previous[key] || []), ...(favorites[key] || [])].map((item) => [item[id], item])).values()];
       }
@@ -1324,29 +1331,34 @@ async function hydrateOnlineMetadataBatch(albumIds, priority) {
 }
 
 function pumpOnlineMetadataQueue() {
-  if (state.online.metadataActive || !state.online.metadataQueue.length) return;
-  const tasks = state.online.metadataQueue.splice(0, 3);
-  tasks.forEach((task) => state.online.metadataQueued.delete(task.sourceId));
-  const albumIds = tasks.filter((task) => onlineItems().some((comic) =>
-    String(comic.sourceId) === task.sourceId && needsOnlineMetadata(comic))).map((task) => task.sourceId);
-  if (!albumIds.length) {
-    queueMicrotask(pumpOnlineMetadataQueue);
-    return;
+  const online = state.online;
+  while (online.metadataActive < 4 && online.metadataQueue.length) {
+    const {sourceId, priority} = online.metadataQueue[0];
+    if (!priority && online.metadataActive >= 2) break;
+    online.metadataQueue.shift();
+    online.metadataQueued.delete(sourceId);
+    if (!onlineItems().some(c => String(c.sourceId) === sourceId && needsOnlineMetadata(c))) continue;
+    const revision = online.metadataRevision;
+    online.metadataLoading.add(sourceId);
+    online.metadataActive++;
+    hydrateOnlineMetadataBatch([sourceId], priority).finally(() => {
+      if (revision !== online.metadataRevision) return;
+      online.metadataLoading.delete(sourceId);
+      online.metadataActive--;
+      pumpOnlineMetadataQueue();
+    });
   }
-  albumIds.forEach((id) => state.online.metadataLoading.add(id));
-  state.online.metadataActive = albumIds.length;
-  const revision = state.online.metadataRevision;
-  hydrateOnlineMetadataBatch(albumIds, tasks[0].priority).finally(() => {
-    if (revision !== state.online.metadataRevision) return;
-    albumIds.forEach((id) => state.online.metadataLoading.delete(id));
-    state.online.metadataActive = 0;
-    pumpOnlineMetadataQueue();
-  });
 }
 
 function queueOnlineMetadata(sourceId, priority = false) {
   const id = String(sourceId || '');
-  if (!id || state.online.metadataLoading.has(id) || state.online.metadataQueued.has(id)) return;
+  if (!id || state.online.metadataLoading.has(id)) return;
+  if (state.online.metadataQueued.has(id)) {
+    if (!priority) return;
+    const index = state.online.metadataQueue.findIndex(task => task.sourceId === id);
+    if (index < 0 || state.online.metadataQueue[index].priority) return;
+    state.online.metadataQueue.splice(index,1);
+  }
   state.online.metadataQueued.add(id);
   const task = { sourceId: id, priority: Boolean(priority) };
   if (priority) {
@@ -1449,7 +1461,7 @@ function setOnlineView(view, { focus = false, animate = true } = {}) {
     });
   }
   state.online.view = selected;
-  $('#online-submit').classList.toggle('hidden', state.activeCollection !== 'jm-online' || selected !== 'search');
+  renderSearchControls();
   $$('[data-online-view]').forEach((button) => {
     if (button.dataset.onlineView === selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -1520,7 +1532,78 @@ function rememberOnlineSearch(query, mode) {
   renderOnlineSearchAssists();
 }
 
-function startOnlineSearch(query, mode = 'site') {
+const searchTrail = [];
+const searchFilters = ['mode','sort','time','category','date-from','date-to','category-time','category-sort'];
+let submittedQuery = '', restoringSearch = false;
+
+function renderSearchControls() {
+  $('#search-back').classList.toggle('hidden', !searchTrail.length && !$('#search-input').value);
+}
+
+function rememberSearchScreen() {
+  const o = state.online, online = state.activeCollection === 'jm-online';
+  const series = !$('#series-dialog').classList.contains('hidden');
+  searchTrail.push({
+    collection: state.homeOpen ? 'home' : state.activeCollection,
+    text: online ? (o.view === 'search' ? submittedQuery : '') : $('#search-input').value,
+    scroll: $(online ? '#online-section' : '#library-section').scrollTop,
+    detail: $('#detail-drawer').classList.contains('open') ? state.activeComic?.id : null,
+    series: series && !online ? state.activeSeries?.id : null,
+    onlineSeries: series && online ? state.activeComic : null,
+    chapterScroll: $('#series-chapter-scroll').scrollTop,
+    view:o.view, results:o.results, response:o.response, hasSearched:o.hasSearched, browseCategory:o.browseCategory,
+    filters:searchFilters.map(key => $('#online-'+key).value)
+  });
+  if (searchTrail.length > 24) searchTrail.shift();
+  renderSearchControls();
+}
+
+async function backFromSearch() {
+  if (restoringSearch) return;
+  clearTimeout(state.searchTimer);
+  const prev = searchTrail.pop(), input = $('#search-input');
+  restoringSearch = true;
+  try {
+    if (!prev) {
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      return;
+    }
+    state.online.requestId++;
+    cancelOnlineQueries();
+    state.online.loading = false;
+    $('#online-grid').classList.remove('is-loading');
+    $('#online-status').classList.add('hidden');
+    setBusy($('#online-submit'), false);
+    const online = prev.collection === 'jm-online';
+    if (!online) {
+      state.librarySearch = input.value = prev.text;
+      await selectCollection(prev.collection);
+    } else {
+      navigateOnlineView(prev.view);
+      const {results,response,hasSearched,browseCategory} = prev;
+      Object.assign(state.online,{results,response,hasSearched,browseCategory,query:prev.text});
+      submittedQuery = input.value = prev.text;
+      searchFilters.forEach((key,i)=>{ $('#online-'+key).value = prev.filters[i]; });
+      $('#online-custom-dates').classList.toggle('hidden',$('#online-time').value !== 'custom');
+      renderOnlineCategorySelection();
+      renderOnlineResults();
+    }
+    $(online ? '#online-section' : '#library-section').scrollTop = prev.scroll;
+    if (prev.detail) showDetail(prev.detail);
+    if (prev.series) showSeries(prev.series);
+    if (prev.onlineSeries) showOnlineSeries(prev.onlineSeries);
+    if (prev.series || prev.onlineSeries) $('#series-chapter-scroll').scrollTop = prev.chapterScroll;
+  } finally {
+    restoringSearch = false;
+    renderSearchControls();
+  }
+}
+
+function startOnlineSearch(query, mode = 'site', remember = true) {
+  clearTimeout(state.searchTimer);
+  if (remember) rememberSearchScreen();
+  submittedQuery = query;
   $('#search-input').value = query;
   $('#online-mode').value = [...$('#online-mode').options].some((option) => option.value === mode) ? mode : 'site';
   setOnlineView('search');
@@ -1873,10 +1956,7 @@ function renderProviderStatus() {
       ? `无法连接 JM${state.provider.connectionError ? ` · ${state.provider.connectionError}` : ''}`
       : `${connected ? '已连接 JM' : 'JM 组件已就绪'}${state.provider.version ? ` · jmcomic ${state.provider.version}` : ''}`);
   $('#settings-status').classList.toggle('error', failed);
-  $('#account-status').textContent = state.provider.authenticated ? `已登录 ${state.provider.username}` : '未登录';
-  $('#account-status').classList.toggle('is-online', state.provider.authenticated);
-  $('#account-username').value = state.provider.username || $('#account-username').value;
-  $('#account-logout').classList.toggle('hidden', !state.provider.authenticated);
+  mainAccount.render();
 }
 
 function markProviderReachability(reachable, error = '') {
@@ -2051,7 +2131,11 @@ async function loadDownloads({ notify = true } = {}) {
       completed.filter(task => !startupTask(task)).forEach((task) => toast('「' + task.title + '」下载完成并已加入书架'));
       if (notify) {
         const failed = state.downloads.filter((task) => task.status === 'failed' && previous.get(task.id) !== 'failed');
-        failed.forEach((task) => toast('「' + task.title + '」下载失败：' + (task.error || '未知错误'), 'error', 6500));
+        if (failed.length) {
+          const reason = String(failed[0].error || '未知错误').slice(0, 90);
+          const count = failed.length > 1 ? failed.length + ' 项' : '';
+          toast(count + '下载失败：' + reason, 'error', 6500);
+        }
       }
     }
     if (finished.length) {
@@ -2089,7 +2173,11 @@ async function loadCaches({ notify = true } = {}) {
         await Promise.all([loadLibrary(), loadCollections(), loadSeries()]);
         completed.filter(task => !startupTask(task)).forEach((task) => toast(`「${task.title}」已缓存，可以直接阅读`));
       }
-      failed.forEach((task) => toast(`「${task.title}」缓存失败：${task.error || '未知错误'}`, 'error', 6500));
+      if (failed.length) {
+        const reason = String(failed[0].error || '未知错误').slice(0, 90);
+        const count = failed.length > 1 ? failed.length + ' 项' : '';
+        toast(count + '缓存失败：' + reason, 'error', 6500);
+      }
     }
     state.cacheStateReady = true;
   } catch (error) {
@@ -2393,9 +2481,34 @@ function configureOnlineDetailActions(comic) {
 async function searchOnlineMetadata(value, mode = 'tag') {
   const query = String(value || '').trim();
   if (!query) return;
+  rememberSearchScreen();
+  if (!$('#series-dialog').classList.contains('hidden')) closeModal('series-dialog');
   if ($('#detail-drawer').classList.contains('open')) closeDetail();
-  if (state.activeCollection !== 'jm-online') await selectCollection('jm-online');
-  startOnlineSearch(query, mode);
+  if (state.activeCollection !== 'jm-online') await selectCollection('jm-online', true);
+  $('#online-category').selectedIndex = 0;
+  $('#online-time').selectedIndex = 0;
+  $('#online-custom-dates').classList.add('hidden');
+  startOnlineSearch(query, mode, false);
+}
+
+const enrichedAt = new Map(), enriching = new Map();
+async function enrichLibrary(comic, render) {
+  if (!comic?.sourceId || comic.remoteOnline || comic.remoteFavorite) return;
+  if (Date.now() - (enrichedAt.get(comic.id) || 0) < 1800000) return;
+  try {
+    if (!enriching.has(comic.id)) enriching.set(comic.id,
+      api('/api/comics/' + encodeURIComponent(comic.id) + '/metadata', {method:'POST'}).finally(()=>enriching.delete(comic.id)));
+    const data = await enriching.get(comic.id);
+    Object.assign(comic, data);
+    enrichedAt.set(comic.id, Date.now());
+    render();
+  } catch { /* Keep the local copy available offline. */ }
+}
+
+function seriesChips(comic) {
+  return [['作者','authors','author'],['作品','works','work'],['登场人物','actors','actor'],['标签','tags','tag']]
+    .filter(([,key])=>comic?.[key]?.length)
+    .map(([label,key,mode])=>'<section><small>'+label+'</small>'+detailSearchMarkup(comic[key],mode,'')+'</section>').join('');
 }
 
 function showDetail(comicId) {
@@ -2433,6 +2546,9 @@ function showDetail(comicId) {
   $('#detail-note').value = comic.note || '';
   $('#detail-path').textContent = comic.rootPath || '尚未关联本地文件';
   renderDetailMetadata(comic);
+  if (!remoteFavorite) enrichLibrary(comic, () => {
+    if (state.activeComic?.id === comic.id) renderDetailMetadata(comic);
+  });
   $('#detail-collections').innerHTML = state.collections.length ? state.collections.map((item, index) => `<label style="--reveal-index:${index}"><input type="checkbox" value="${item.id}" ${comic.collections.includes(item.id) ? 'checked' : ''}>${escapeHtml(item.name)}</label>`).join('') : '<span class="muted">还没有收藏夹</span>';
   renderDetailCover(comic);
   $('#detail-scrim').classList.remove('hidden');
@@ -2447,18 +2563,13 @@ function showDetail(comicId) {
 
 async function enrichRemoteFavorite(comic) {
   try {
-    const metadata = comic.remoteOnline
-      ? await api('/api/online/metadata', {
-        method: 'POST',
-        body: { albumIds: [comic.favoriteAlbumId || comic.sourceId], priority: true }
-      })
-      : await api('/api/source/lookup', { method: 'POST', body: { plate: comic.favoriteAlbumId || comic.sourceId } });
+    const metadata = await api('/api/online/metadata', {
+      method: 'POST', body: { albumIds: [comic.favoriteAlbumId || comic.sourceId], priority: true }
+    });
     if (state.activeComic?.id !== comic.id) return;
-    const first = metadata.items?.[0] || metadata;
-    if (!first?.albumId && comic.remoteOnline) throw new Error('在线详情暂时不可用');
-    const episodeCount = comic.remoteOnline
-      ? Number(comic.favoriteEpisodeCount || 0)
-      : Number(metadata.itemCount || metadata.items?.length || 1);
+    const first = metadata.items?.[0];
+    if (!first?.albumId) throw new Error('在线详情暂时不可用');
+    const episodeCount = first.episodeManifest?.length || Number(comic.favoriteEpisodeCount || 1);
     Object.assign(comic, {
       title: metadata.seriesTitle || first.title || comic.title,
       displayName: metadata.seriesTitle || first.title || comic.displayName,
@@ -3831,11 +3942,14 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   bookList.classList.toggle('is-source-series', isSourceSeries);
   if (isSourceSeries) {
     const cover = series.members[0];
-    const author = cover?.authors?.join(' · ') || '未知作者';
-    const tags = (cover?.tags || []).slice(0, 4).map((tag) => `<span>${escapeHtml(tag)}</span>`).join('');
+    const tags = seriesChips(cover);
+    enrichLibrary(cover, () => {
+      if (state.activeSeries?.id === series.id && bookList.querySelector('.series-chips'))
+        bookList.querySelector('.series-chips').innerHTML = seriesChips(cover);
+    });
     bookList.innerHTML = `<div class="source-series-hero">
       <div class="source-series-hero-cover">${cover?.coverPath ? `<img src="${comicCoverUrl(cover)}" alt="${escapeHtml(series.displayName)} 的默认封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}<span>${series.members.length} P</span></div>
-      <div class="source-series-hero-info"><strong>JM${escapeHtml(series.sourceSeriesId || cover?.seriesId || cover?.sourceId || '')}</strong><span>${escapeHtml(author)} · ${series.members.length} P</span>${tags ? `<div>${tags}</div>` : ''}</div>
+      <div class="source-series-hero-info"><strong>JM${escapeHtml(series.sourceSeriesId || cover?.seriesId || cover?.sourceId || '')}</strong><div class="series-chips">${tags}</div></div>
     </div><div class="source-series-chapter-list">${series.members.map((comic, index) => `<button type="button" class="source-series-chapter ${comic.id === resume?.id && comic.lastReadAt ? 'is-resume-chapter' : comic.lastReadAt && comic.progressPage + 1 >= comic.pageCount ? 'is-read-chapter' : ''}" data-action="read-source-series-comic" data-comic-id="${comic.id}" style="--reveal-index:${index}">
       <b>P${escapeHtml(comic.chapterIndex || index + 1)}</b><span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页${comic.lastReadAt ? ` · 读到 ${Number(comic.progressPage || 0) + 1} 页` : ''}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
     </button>`).join('')}</div>`;
@@ -3880,8 +3994,7 @@ function showOnlineSeries(comic = state.activeComic) {
   $('#series-continue-reading').classList.add('hidden');
   $('#series-footer').classList.add('hidden');
   $('.series-more').open = false;
-  const author = comic.authors?.join(' · ') || '未知作者';
-  const tags = (comic.tags || []).slice(0, 4).map((tag) => `<span>${escapeHtml(tag)}</span>`).join('');
+  const tags = seriesChips(comic);
   const coverSource = comic.directCoverUrl || comic.coverUrl;
   const chapterButton = (chapter, index, pinned = false) => `<button type="button" class="source-series-chapter ${pinned ? 'is-latest-online' : ''}" data-action="preview-online-chapter" data-online-album-id="${comic.sourceId}" data-online-chapter-id="${chapter.sourceId}" style="--reveal-index:${index}">
     <b>${pinned ? '最新' : `P${escapeHtml(chapter.chapterIndex || index + 1)}`}</b><span><strong>${escapeHtml(chapter.title || `第 ${chapter.chapterIndex || index + 1} 话`)}</strong><small>JM${escapeHtml(chapter.sourceId)}${pinned && comic.updatedAtSource ? ` · ${escapeHtml(comic.updatedAtSource)}` : ''}</small></span>${icon('play')}
@@ -3889,7 +4002,7 @@ function showOnlineSeries(comic = state.activeComic) {
   $('#series-book-list').classList.add('is-source-series');
   $('#series-book-list').innerHTML = `<div class="source-series-hero">
     <div class="source-series-hero-cover">${coverSource ? `<img src="${escapeHtml(coverSource)}" alt="${escapeHtml(comic.displayName)} 的封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}<span>${chapters.length} 话</span></div>
-    <div class="source-series-hero-info"><strong>JM${escapeHtml(comic.sourceId)}</strong><span>${escapeHtml(author)} · ${chapters.length} 话</span>${tags ? `<div>${tags}</div>` : ''}</div>
+    <div class="source-series-hero-info"><strong>JM${escapeHtml(comic.sourceId)}</strong><div class="series-chips">${tags}</div></div>
   </div><div class="source-series-chapter-list">${latest ? chapterButton(latest, 0, true) : ''}<div class="online-chapter-divider">全部章节 · 正序</div>${chapters.map((chapter, index) => chapterButton(chapter, index + 1)).join('')}</div>`;
   favoritesUI.attach('#series-book-list .source-series-hero-info', comic);
   openModal('series-dialog');
@@ -3908,6 +4021,9 @@ async function refreshSeries(seriesId) {
       toast(`已加入 ${result.tasks?.length || 0} 个更新任务，部分失败：${result.updateError}`, 'error', 6500);
     } else if (result.newCount === 0) {
       toast('检查完成，这个系列已是最新');
+    } else if (result.online) {
+      await loadLibrary();
+      toast('新章节已加入书架');
     } else if (result.queuedCount > 0) {
       toast(`发现 ${result.newCount} 话更新，已加入下载队列`);
     } else {
@@ -4078,9 +4194,8 @@ function openSettings() {
   if ($('#online-diagnostics').open) loadOnlineDiagnostics();
 }
 
-function openAccount() {
-  openModal('account-dialog');
-  setTimeout(() => (state.provider?.authenticated ? $('#account-password') : $('#account-username')).focus(), 40);
+function openAccount(source) {
+  mainAccount.open(source === 'jm');
 }
 
 function openAppUpdate() {
@@ -4394,7 +4509,8 @@ function collectionPath(collection) {
   return names.join(' / ');
 }
 
-async function selectCollection(collectionId) {
+async function selectCollection(collectionId, searching = false) {
+  if (!searching && !restoringSearch) searchTrail.length = 0;
   const wasOnline = state.activeCollection === 'jm-online';
   if (!wasOnline) state.librarySearch = $('#search-input').value;
   state.homeOpen = collectionId === 'home';
@@ -4426,10 +4542,9 @@ async function selectCollection(collectionId) {
   $('#library-section').classList.toggle('hidden', isOnline || state.homeOpen);
   $('#online-section').classList.toggle('hidden', !isOnline);
   const search = $('#search-input');
-  if (isOnline) search.setAttribute('form', 'online-search-form');
-  else search.removeAttribute('form');
+  search.setAttribute('form', 'online-search-form');
   search.setAttribute('aria-label', isOnline ? '搜索 JMonline' : '搜索书架');
-  $('#online-submit').classList.toggle('hidden', !isOnline || state.online.view !== 'search');
+  renderSearchControls();
   $('#search-input').placeholder = isOnline
     ? '搜索 JMonline…'
     : '搜索书名、作者、标签或车牌…';
@@ -4437,6 +4552,7 @@ async function selectCollection(collectionId) {
     if (!wasOnline) $('#search-input').value = state.online.view === 'search' ? state.online.query : '';
     renderCollections();
     if (!wasOnline) replayAnimation($('#online-section'), 'is-online-section-entering');
+    if (searching) return;
     loadProvider({ probe: true }).catch(() => {});
     loadOnlineRecommendations({ poll: true }).catch(() => {});
     loadOnlineHome().catch(() => {});
@@ -4449,7 +4565,7 @@ async function selectCollection(collectionId) {
       state.comics = [];
       renderCollections();
       renderLibrary();
-      openAccount();
+      openAccount('jm');
       return;
     }
   }
@@ -4719,7 +4835,7 @@ function showSmartCollectionContextMenu(event, collectionId) {
   const items = [{ section: smartName }];
   if (collectionId === 'jm-favorites') {
     items.push({ label: '刷新 JM 收藏', icon: 'refresh', action: () => loadJmFavorites({ refresh: true }) });
-    items.push({ label: '登录与账号', icon: 'user', action: openAccount });
+    items.push({ label: '登录与账号', icon: 'user', action: () => openAccount('jm') });
   } else {
     items.push({ label: '打开此分类', icon: collectionId === 'unfiled' ? 'document' : 'grid', action: () => selectCollection(collectionId) });
     items.push({ label: '导入文件夹', icon: 'import', action: importFolder });
@@ -4836,7 +4952,7 @@ document.addEventListener('click', async (event) => {
   }
   if (action === 'empty-import') importFolder();
   if (action === 'empty-query') openQuery();
-  if (action === 'empty-login') openAccount();
+  if (action === 'empty-login') openAccount('jm');
   if (action === 'empty-home') selectCollection('');
   if (action === 'empty-refresh') loadJmFavorites({ refresh: true }).catch((error) => toast(error.message, 'error'));
   if (action === 'empty-reset') {
@@ -4988,7 +5104,28 @@ $('#app-update-new').addEventListener('click', openAppUpdate);
 $('#app-update-download').addEventListener('click', downloadAppUpdate);
 $('#app-update-apply').addEventListener('click', applyAppUpdate);
 $('#open-about').addEventListener('click', openAbout);
-$('#account-login').addEventListener('click', loginProviderAccount);
+const mainAccount = createMainAccount({
+  api, provider: () => state.provider, openModal, toast,
+  loginJM: loginProviderAccount,
+  async refreshJM() {
+    const before = state.provider?.username;
+    await loadProvider();
+    if (before === state.provider?.username) return;
+    state.jmFavoritesRequestId += 1;
+    state.jmFavorites = null;
+    state.jmFavoritesLoading = false;
+    $('#jm-favorites-count').textContent = '—';
+    if (state.activeCollection === 'jm-favorites') {
+      state.comics = [];
+      await loadLibrary();
+    }
+  },
+  async reloadShelf() {
+    state.settings = await api('/api/settings');
+    await Promise.all([loadCollections(), loadSeries(), loadLibrary()]);
+    renderLibrary();
+  }
+});
 $('#account-logout').addEventListener('click', logoutProviderAccount);
 $('#select-download-path').addEventListener('click', async () => {
   try {
@@ -5047,11 +5184,19 @@ $('#library-filter').addEventListener('click', (event) => {
   const button = event.target.closest('[data-library-filter]');
   if (button) setLibraryFilter(button.dataset.libraryFilter);
 });
+$('#search-back').addEventListener('click', backFromSearch);
+document.addEventListener('mouseup', event => {
+  if (event.button === 3 && searchTrail.length && !modalStack.length && $('#reader').classList.contains('hidden')) backFromSearch();
+});
 $('#search-input').addEventListener('input', () => {
+  renderSearchControls();
   clearTimeout(state.searchTimer);
   if (state.activeCollection === 'jm-online') {
+    if (state.online.view !== 'search') rememberSearchScreen();
     navigateOnlineView('search');
     if (!$('#search-input').value.trim()) {
+      if (state.online.hasSearched && submittedQuery) rememberSearchScreen();
+      submittedQuery = '';
       state.online.requestId = (state.online.requestId || 0) + 1;
       cancelOnlineQueries();
       state.online.loading = false;
@@ -5064,9 +5209,6 @@ $('#search-input').addEventListener('input', () => {
       $('#online-section').scrollTop = 0;
       return;
     }
-    state.searchTimer = setTimeout(() => {
-      if (state.activeCollection === 'jm-online' && state.online.view === 'search' && $('#search-input').value.trim()) searchOnline(1);
-    }, 520);
     return;
   }
   if (state.homeOpen) {
@@ -5079,7 +5221,12 @@ $('#search-input').addEventListener('input', () => {
 $('#online-search-form').addEventListener('submit', (event) => {
   event.preventDefault();
   clearTimeout(state.searchTimer);
-  if (state.activeCollection === 'jm-online') searchOnline(1);
+  const query = $('#search-input').value.trim();
+  if (!query) return $('#search-input').focus();
+  if (state.activeCollection !== 'jm-online') return loadLibrary();
+  if (query !== submittedQuery || !state.online.hasSearched) rememberSearchScreen();
+  submittedQuery = query;
+  searchOnline(1);
 });
 $('#online-time').addEventListener('change', () => {
   $('#online-custom-dates').classList.toggle('hidden', $('#online-time').value !== 'custom');
@@ -5238,6 +5385,7 @@ document.addEventListener('keydown', (event) => {
     else {
       if (!$('#reader').classList.contains('hidden')) closeReader();
       else if ($('#detail-drawer').classList.contains('open')) closeDetail();
+      else if (searchTrail.length) { event.preventDefault(); backFromSearch(); }
     }
   }
   const readerOpen = !$('#reader').classList.contains('hidden');
@@ -5391,4 +5539,5 @@ Promise.allSettled([
 ]).finally(() => {
   clearTimeout(launchDeadline);
   enterApplication();
+  mainAccount.start();
 });

@@ -15,7 +15,7 @@ class _DataBlob(ctypes.Structure):
 
 
 class WindowsCredentialStore:
-    """Stores JM account data as readable local JSON, with one-time DPAPI migration."""
+    """Protect JM credentials for the current Windows user and migrate legacy files."""
 
     def __init__(self, path: str | Path, legacy_path: str | Path | None = None) -> None:
         self.path = Path(path)
@@ -72,7 +72,13 @@ class WindowsCredentialStore:
     def load(self) -> dict[str, Any] | None:
         if self.path.is_file():
             try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = self.path.read_bytes()
+                if raw.startswith(b"JMS2:"):
+                    payload = json.loads(self._unprotect(base64.b64decode(raw[5:], validate=True)))
+                else:
+                    payload = json.loads(raw)
+                    if isinstance(payload, dict):
+                        self.save(payload)
                 return payload if isinstance(payload, dict) else None
             except Exception:
                 return None
@@ -91,8 +97,17 @@ class WindowsCredentialStore:
     def save(self, payload: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        raw = json.dumps(payload, ensure_ascii=False).encode()
+        encoded = b"JMS2:" + base64.b64encode(self._protect(raw))
+        try:
+            temporary.write_bytes(encoded)
+            if self._unprotect(base64.b64decode(temporary.read_bytes()[5:])) != raw:
+                raise OSError("凭据回读失败")
+            temporary.replace(self.path)
+            if self.legacy_path:
+                self.legacy_path.unlink(missing_ok=True)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)

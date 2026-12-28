@@ -1071,7 +1071,13 @@ def test_startup_login_restore_reads_local_password_and_refreshes_cookies(tmp_pa
     })
     login_calls: list[tuple[str, str]] = []
 
+    class AuthExpiredException(RuntimeError):
+        pass
+
     class LoginClient(dict):
+        def favorite_folder(self, **kwargs):
+            raise AuthExpiredException("未登录或登录状态已失效")
+
         def login(self, username: str, password: str):
             login_calls.append((username, password))
             self["cookies"] = {"AVS": "fresh", "token": "renewed"}
@@ -1080,6 +1086,7 @@ def test_startup_login_restore_reads_local_password_and_refreshes_cookies(tmp_pa
     client = LoginClient(cookies={"AVS": "stale"})
     provider._run_query = lambda operation, **_kwargs: operation(client)  # type: ignore[method-assign]
 
+    provider._new_query_client = lambda **kwargs: client
     scheduled = provider.schedule_login_restore()
     assert scheduled["scheduled"] is True
     assert provider._login_restore_done.wait(1)
@@ -1225,4 +1232,21 @@ def test_favorites_retry_after_automatic_session_refresh(tmp_path: Path) -> None
     assert calls == ["stale", "fresh"]
     assert result["items"][0]["albumId"] == "701"
     assert provider.credentials.load()["cookies"]["AVS"] == "fresh"
+    database.close()
+
+
+def test_partial_lookup_skips_unselected_chapters_and_keeps_full_lookup_separate(tmp_path):
+    provider, database, client, _ = build_provider(tmp_path)
+    metadata = provider._chapter_metadata
+    requested = []
+
+    def record(client, album, episode, *args, **kwargs):
+        requested.append(str(episode[0]))
+        return metadata(client, album, episode, *args, **kwargs)
+
+    provider._chapter_metadata = record
+    partial = provider.lookup("1019294", defer_covers=True, selected_ids=frozenset(["1096733"]))
+    assert requested == ["1096733"]
+    assert partial["itemCount"] == 2
+    assert len(provider.lookup("1019294", defer_covers=True)["items"]) == 2
     database.close()
