@@ -15,8 +15,22 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
   let syncing = false;
   let restoring = false;
   let lastRestore = 0;
-  let lastCode = 0;
-  let lastRecipient = '';
+  const cooldowns = new Map();
+  let countdown;
+  let sending = false;
+  const recipient = () => get('account-email').value.trim().toLowerCase();
+
+  function updateSend() {
+    clearTimeout(countdown);
+    const send = button('send');
+    const until = cooldowns.get(recipient());
+    const remaining = Math.max(0, Math.ceil(((until || 0) - Date.now()) / 1000));
+    send.disabled = sending || remaining > 0;
+    send.textContent = sending ? '发送中…' : remaining ? remaining + ' 秒后重发' : until ? '重新发送' : '获取验证码';
+    if (remaining && (view === 'register' || view === 'reset')) {
+      countdown = setTimeout(updateSend, Math.max(50, until - Date.now() - (remaining - 1) * 1000));
+    }
+  }
   let ready;
 
   function avatar(slot, profile) {
@@ -48,6 +62,22 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
 
   function render() {
     const profile = account.profile;
+    const stats = profile?.role === 'root' && !account.offline && profile.stats;
+    show(get('account-overview'), !!stats);
+    for (const [id, key] of [['total','registered'],['online','online'],['active','active24h']]) {
+      get('users-' + id).textContent = stats ? stats[key].toLocaleString() : '';
+    }
+    for (const [id, key] of [['login','recentLogin'],['seen','recentSeen']]) {
+      const time = get('users-' + id);
+      time.textContent = stats ? '暂无记录' : '';
+      time.removeAttribute('datetime');
+      if (stats?.[key]) {
+        const date = new Date(stats[key] * 1000);
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString('zh-CN', { month:'2-digit', day:'2-digit',
+          hour:'2-digit', minute:'2-digit', hour12:false });
+      }
+    }
     const jm = provider();
     const name = profile?.nickname || profile?.email?.split('@')[0] || 'JmShelf';
     const jmName = jm?.authenticated ? jm.username : '登录 JM';
@@ -83,6 +113,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     show(button('unlink-jm'), Boolean(account.linked || account.needsLogin));
     show(button('unlink-qq'), Boolean(profile?.qq));
     show(dialog.querySelector('.mail-verify'), verify);
+    updateSend();
     get('account-code').required = verify;
     if (!get('account-code').value) get('account-code').setCustomValidity('');
     const password = get('account-main-password');
@@ -96,13 +127,16 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     show(button('email'), verify);
     get('linked-qq').textContent = profile?.qq ? '· · · ' + profile.qq.slice(-4) : '通过 UBot 绑定';
     get('linked-jm').textContent = account.needsLogin ? '在此设备登录' : account.linked || '关联';
-    get('sync-label').textContent = account.sync ? syncStatus || '已开启' : '设置同步';
-    get('sync-intro').textContent = account.sync ? '同步的作品只加入书架，不自动下载。请妥善保管同步密钥。'
+    get('sync-label').textContent = account.sync ? syncStatus === '待同步' ? '等待重试' : '自动同步已开启' : '设置同步';
+    get('sync-intro').textContent = account.sync ? '已开启自动同步。新作品只加入书架，不自动下载。请妥善保管同步密钥。'
       : '同步书架、进度、目录和自建系列。新作品只加入书架，不自动下载。移出书架会同步，已下载的文件保留在本机。';
-    show(get('sync-key'), !account.sync);
+    show(get('sync-key'), !account.sync && !syncing);
     show(button('disable'), Boolean(account.sync));
     show(button('key'), Boolean(account.sync));
-    button('enable').textContent = account.sync ? '立即同步' : '合并并同步';
+    button('enable').disabled = syncing;
+    button('disable').disabled = syncing;
+    button('enable').textContent = syncing ? '同步中…' : account.sync ? '立即同步' : '合并并同步';
+    show(get('sync-progress'), !!syncStep && (view === 'sync' || view === 'home'));
   }
 
   function clear() {
@@ -122,43 +156,115 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     render();
   }
 
-  async function refresh(validate) {
+  async function refresh(validate, force = false) {
     const ticket = generation;
     const result = await request(validate ? '?refresh=true' : '').catch(() => null);
-    if (!result || ticket !== generation || busy) return;
-    if (account.profile && !result.profile) {
+    if (!result || ticket !== generation || (!force && (busy || syncing))) return;
+    const signedOut = account.profile && !result.profile;
+    account = result;
+    if (signedOut) {
+      clearTimeout(autoTimer);
+      dirty = false;
+      syncStatus = '';
+      step('');
       navigate('email');
       await refreshJM();
     }
-    account = result;
     render();
   }
 
-  let syncDelay = 3000, nextSync = 0, dirty = false;
-  window.addEventListener('shelf-changed', () => { dirty = true; nextSync = 0; syncDelay = 3000; });
+  let syncDelay = 3000, dirty = false, autoTimer, progressTimer, hideTimer, syncStep = '';
+  let refreshPending = false;
+  let syncId = 0;
+  function step(phase, done = 0, total = 0) {
+    syncStep = phase;
+    const meter = get('sync-meter');
+    const labels = { connect: '连接云端', pull: '接收书架', merge: '合并书架', push: '上传变更',
+      refresh: '刷新书架', complete: '同步完成' };
+    get('sync-stage').textContent = labels[phase] || '';
+    get('sync-count').textContent = phase === 'complete' ? '100%' : total ? done + ' / ' + total : done ? done + ' 项' : '';
+    if (phase === 'complete') meter.value = 1;
+    else if (done && total) meter.value = done / total;
+    else meter.removeAttribute('value');
+    if (account.profile && account.sync && !account.offline) {
+      get('provider-label').textContent = labels[phase] || syncStatus || '自动同步已开启';
+    }
+    show(get('sync-progress'), !!phase && (view === 'sync' || view === 'home'));
+  }
+
+  async function monitor(id) {
+    if (id !== syncId || !syncing) return;
+    if (!document.hidden && !dialog.classList.contains('hidden') && ['home','sync'].includes(view)) {
+      const data = await request('/sync/status').catch(() => null);
+      if (id !== syncId || !syncing || syncStep === 'refresh') return;
+      if (['connect','pull','merge','push'].includes(data?.phase)) step(data.phase, data.done, data.total);
+    }
+    progressTimer = setTimeout(() => monitor(id), 350);
+  }
+
+  function schedule(delay) {
+    clearTimeout(autoTimer);
+    if (!account.sync || !account.profile || syncing || (document.hidden && !dirty)) return;
+    autoTimer = setTimeout(() => {
+      if (busy) schedule(500);
+      else synchronize();
+    }, delay);
+  }
+
+  window.addEventListener('shelf-changed', () => {
+    if (!dirty) {
+      dirty = true;
+      schedule(650);
+    }
+  });
+  window.addEventListener('online', () => schedule(0));
+
   async function synchronize(enable = false) {
     if (syncing || !account.profile || (!account.sync && !enable)) return;
+    clearTimeout(autoTimer);
+    clearTimeout(hideTimer);
     const owner = account.profile.id;
+    const changed = dirty;
+    const id = ++syncId;
+    syncDelay = changed ? 3000 : syncDelay;
     syncing = true;
     dirty = false;
+    render();
+    step(enable || changed ? 'connect' : '');
+    progressTimer = setTimeout(() => monitor(id), enable || changed ? 180 : 900);
     try {
-      const result = await request('/sync', 'POST', { enable, key: get('sync-key').value.trim() });
-      if (owner !== account.profile?.id) return;
+      const result = await request('/sync', 'POST', { enable, changed, key: enable ? get('sync-key').value.trim() : '' });
+      if (owner !== account.profile?.id || id !== syncId) return;
+      clearTimeout(progressTimer);
       account = result;
       get('sync-key').value = '';
-      syncDelay = result.received || result.updated || result.sent ? 3000 : Math.min(30000, syncDelay * 2);
+      syncDelay = result.received || result.updated || result.sent ? 3000 : Math.min(15000, syncDelay * 2);
       syncStatus = '已同步';
-      if (result.received || result.updated) await reloadShelf();
+      if (result.received || result.updated || refreshPending) {
+        refreshPending = true;
+        step('refresh');
+        await reloadShelf();
+        refreshPending = false;
+      }
+      if (owner !== account.profile?.id || id !== syncId) return;
+      if (syncStep || result.sent) {
+        step('complete');
+        hideTimer = setTimeout(() => step(''), 1600);
+      }
       if (enable) notice('已同步 · 收到 ' + result.received + ' 项，上传 ' + result.sent + ' 项');
+      return true;
     } catch (error) {
+      if (owner !== account.profile?.id || id !== syncId) return;
+      step('');
       syncDelay = Math.min(120000, syncDelay * 2);
       syncStatus = '待同步';
       if (enable) notice(error.message);
-      if (error.status === 401) await refresh(true);
+      if (error.status === 401 || (enable && !account.sync)) await refresh(error.status === 401, true);
     } finally {
-      nextSync = dirty ? 0 : Date.now() + syncDelay;
+      clearTimeout(progressTimer);
       syncing = false;
       render();
+      schedule(dirty ? 350 : syncDelay);
     }
   }
 
@@ -167,14 +273,16 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     if (!owner || restoring) return;
     restoring = true;
     lastRestore = Date.now();
-    synchronize();
     try {
-      const result = await request('/resume', 'POST');
+      if (account.sync) await synchronize();
       if (account.profile?.id !== owner) return;
-      account = result;
+      const result = await request('/resume?reuse_binding=true', 'POST');
+      if (account.profile?.id !== owner) return;
+      account = { ...result, sync: account.sync };
       await refreshJM();
     } catch (error) {
-      if (account.profile?.id === owner && account.linked) toast(error.message, 'error');
+      if (account.profile?.id === owner && error.status === 401) await refresh(true, true);
+      else if (account.profile?.id === owner && account.linked) toast(error.message, 'error');
     } finally {
       restoring = false;
     }
@@ -223,17 +331,23 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     check(ticket);
   }
 
-  async function perform(task) {
+  async function perform(task, submitting = false) {
     if (busy) return;
     busy = true;
     notice();
     dialog.setAttribute('aria-busy', 'true');
+    const submit = dialog.querySelector('#account-main-form [type=submit]');
+    if (submitting) {
+      submit.disabled = true;
+      submit.textContent = view === 'email' ? '登录中…' : '验证中…';
+    }
     try {
       await task();
     } catch (error) {
       notice(error.message);
     } finally {
       busy = false;
+      submit.disabled = false;
       dialog.removeAttribute('aria-busy');
       render();
     }
@@ -269,6 +383,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
 
   get('account-email').addEventListener('input', () => {
     if (view !== 'register' && view !== 'reset') return;
+    updateSend();
     otp.value = '';
     otp.setCustomValidity('');
     notice();
@@ -283,7 +398,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
       navigate('home');
       if (!account.remembered) notice('本次登录有效，设备未能保存会话');
       restore();
-    });
+    }, true);
   });
 
   get('account-jm-form').addEventListener('submit', event => {
@@ -319,19 +434,27 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     perform(async () => {
       if (action === 'send') {
         if (!get('account-email').reportValidity()) return;
-        const recipient = get('account-email').value.trim().toLowerCase();
-        if (recipient === lastRecipient && lastCode > Date.now()) {
-          return notice('请在 ' + Math.ceil((lastCode - Date.now()) / 1000) + ' 秒后重新发送');
+        const address = recipient();
+        if (cooldowns.get(address) > Date.now()) return;
+        sending = true;
+        updateSend();
+        try {
+          await request('/email', 'POST', { email: address, purpose: view });
+          cooldowns.set(address, Date.now() + 60000);
+          if (address !== recipient()) return;
+          otp.value = '';
+          otp.focus();
+          notice('若邮箱符合条件，将收到验证码。请在 10 分钟内输入数字和字母，共 10 位。');
+        } finally {
+          sending = false;
+          updateSend();
         }
-        await request('/email', 'POST', { email: get('account-email').value.trim(), purpose: view });
-        get('account-code').focus();
-        get('account-code').value = '';
-        lastRecipient = recipient;
-        lastCode = Date.now() + 60000;
-        notice('若邮箱符合条件，将收到验证码。请在 10 分钟内输入数字和字母，共 10 位。');
       } else if (action === 'signout') {
         const result = await request('', 'DELETE');
         account = { available: true };
+        clearTimeout(autoTimer);
+        dirty = false;
+        step('');
         syncStatus = '';
         get('account-email').value = '';
         navigate('email');
@@ -349,6 +472,9 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
         await synchronize(true);
       } else if (action === 'disable') {
         account = await request('/sync', 'POST', { disable: true });
+        clearTimeout(autoTimer);
+        dirty = false;
+        step('');
         syncStatus = '';
       } else if (action === 'key') {
         await copy((await request('/key')).key);
@@ -359,24 +485,22 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
   function start() {
     if (ready) return;
     ready = refresh(false);
-    ready.then(async () => {
-      if (account.profile) {
-        await refresh(true);
-        restore();
-      }
+    ready.then(() => {
+      if (account.profile) restore();
     });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && !account.profile && !busy) refreshJM().catch(() => {});
-      if (!document.hidden && account.profile) refresh(true).then(() => {
-        if (Date.now() - lastRestore > 30000) restore();
-        else synchronize();
-      });
+      updateSend();
+      if (document.hidden) {
+        schedule(0);
+        return;
+      }
+      if (busy) return schedule(500);
+      if (!account.profile) refreshJM().catch(() => {});
+      else if (Date.now() - lastRestore > 30000) restore();
+      else schedule(0);
     });
     setInterval(() => {
-      if (!document.hidden && account.profile && !busy && Date.now() >= nextSync) synchronize();
-    }, 3000);
-    setInterval(() => {
-      if (!document.hidden && account.profile && !busy) refresh(true).then(() => {
+      if (!document.hidden && account.profile && !busy && !syncing && !restoring) refresh(true).then(() => {
         if (Date.now() - lastRestore >= 300000) restore();
       });
     }, 60000);
@@ -389,10 +513,12 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
     navigate(jmOnly || !account.available ? (account.profile ? 'bind-jm' : 'jm') : home);
     if (view === 'bind-jm') get('account-username').value = account.linked || '';
     openModal('account-dialog');
+    if (view === 'home' && !syncing && !restoring) refresh(true);
   }
 
   function close() {
     if (busy) return false;
+    clearTimeout(countdown);
     clear();
     return true;
   }

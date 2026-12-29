@@ -1,5 +1,5 @@
 """Account/replica regression tests with no external network access."""
-import io
+import threading
 import json
 import secrets
 from unittest.mock import Mock
@@ -26,19 +26,24 @@ class Cloud:
 
     def __call__(self, path, method="GET", body=None):
         if method == "GET":
-            after = int(path.split("=")[1])
+            after = int(path.split("=")[1].split("&")[0])
             rows = sorted(((k, v, rev) for k, (v, rev) in self.entries.items() if rev > after),
                           key=lambda row: row[2])
             return dict(binding=self.binding, verifier=self.verifier, revision=self.revision,
                         rows=rows[:500], more=len(rows) > 500)
-        assert body["base"] == self.revision
+        if body["base"] != self.revision:
+            raise HTTPException(409, "conflict")
         self.verifier = body["verifier"]
-        for item, data in body["changes"].items():
+        for item in body.get("retire", []):
+            self.entries.pop(item, None)
+        for item, data in body.get("indexed", body.get("changes")).items():
             self.revision += 1
             self.entries[item] = (data, self.revision)
         return {"revision": self.revision}
 
-    def open(self, req, timeout):
+    def request(self, method, url, *, body, headers, redirect, retries):
+        assert not redirect and not retries
+        req = Mock(method=method, data=body, full_url=url, get_header=lambda key: headers.get(key.title()))
         assert req.get_header("User-agent") == f"JmShelf/{__version__} Windows"
         url = urlsplit(req.full_url)
         body = json.loads(req.data or b"{}")
@@ -56,13 +61,13 @@ class Cloud:
             data = {"signedOut": True}
         else:
             data = self(url.path + "?" + url.query, req.method, body)
-        return io.BytesIO(json.dumps(data).encode())
+        return Mock(data=json.dumps(data).encode(), status=200)
 
 
 def test_session_resume_expiry_logout_and_remote_unlink(tmp_path, monkeypatch):
     cloud = Cloud()
     monkeypatch.setenv("JMSHELF_ACCOUNT_URL", "http://127.0.0.1:18767")
-    monkeypatch.setattr("urllib.request.build_opener", lambda *args: cloud)
+    monkeypatch.setattr("jmshelf.main_account.account_pool", lambda *args: cloud)
     db = LibraryDatabase()
     provider = Mock()
     provider.credentials.load.return_value = None
@@ -224,3 +229,118 @@ def test_received_download_and_series_updates_stay_online(tmp_path, monkeypatch)
             app.state.caches.close()
         original.close()
         receiver.close()
+
+
+def test_first_page_reuse_and_conflicting_local_edit(monkeypatch):
+    cloud = Cloud()
+    code = secrets.token_urlsafe(32)
+    a, b = LibraryDatabase(), LibraryDatabase()
+    monkeypatch.setattr(ShelfReplica, "schedule_details", lambda self: None)
+    left, right = ShelfReplica(a, None), ShelfReplica(b, None)
+    remote = Mock(side_effect=cloud)
+    first = left.enable("u", code, remote)
+    a.upsert_comic({"sourceId": "11", "title": "left"})
+    assert left.run("u", code, remote, first=first)["sent"] == 1
+    assert remote.call_count == 3
+    remote.reset_mock()
+    first = right.enable("u", code, remote)
+    assert right.run("u", code, remote, first=first)["received"] == 1
+    assert remote.call_count == 1
+    remote.reset_mock()
+    a.upsert_comic({"sourceId": "12", "title": "left"})
+    left.run("u", code, remote, push_first=True)
+    assert remote.call_count == 1
+    b.upsert_comic({"sourceId": "13", "title": "right"})
+    result = right.run("u", code, remote, push_first=True)
+    assert result["sent"] == result["received"] == 1
+    assert left.run("u", code, cloud)["received"] == 1
+    assert len(cloud.entries) == 3
+    a.close()
+    b.close()
+
+
+def test_progress_while_uploading_and_restart(tmp_path, monkeypatch):
+    cloud = Cloud()
+    start, finish = threading.Event(), threading.Event()
+    original = cloud.request
+
+    def delayed(method, url, **kw):
+        if method == "PUT" and json.loads(kw["body"]).get("indexed"):
+            start.set()
+            assert finish.wait(5)
+        return original(method, url, **kw)
+
+    cloud.request = delayed
+    monkeypatch.setattr("jmshelf.main_account.account_pool", lambda url: cloud)
+    monkeypatch.setenv("JMSHELF_ACCOUNT_URL", "http://127.0.0.1:18767")
+    db = LibraryDatabase()
+    db.upsert_comic({"sourceId": "11", "title": "test"})
+
+    def device():
+        app = FastAPI()
+        reverse = lambda raw: raw[::-1]
+        install_main_account(app, tmp_path, reverse, reverse, "Windows", db, Mock())
+        return TestClient(app, headers={"X-JmShelf-Request": "1"})
+
+    client = device()
+    root = "/api/account/main"
+    assert client.post(root, json={}).is_success
+    worker = threading.Thread(target=lambda: client.post(root + "/sync", json={"enable": True}))
+    worker.start()
+    try:
+        assert start.wait(4)
+        assert client.get(root + "/sync/status").json() == {"phase": "push", "done": 0, "total": 1}
+    finally:
+        finish.set()
+        worker.join(5)
+    assert client.get(root + "/sync/status").json()["phase"] == "complete"
+    client = device()
+    assert client.get(root).json()["sync"]
+    assert client.post(root + "/sync", json={}).json()["sent"] == 0
+    assert not client.post(root + "/sync", json={"disable": True}).json()["sync"]
+    assert not device().get(root).json()["sync"]
+    db.close()
+
+
+def test_series_index_legacy_migration_progress_and_concurrent_additions(monkeypatch):
+    from jmshelf.shelf_sync import fingerprint, key_bytes, seal, unpack
+    monkeypatch.setattr(ShelfReplica, "schedule_details", lambda self: None)
+    a, b = LibraryDatabase(), LibraryDatabase()
+    cloud = Cloud()
+    code = secrets.token_urlsafe(32)
+    key = key_bytes(code)
+    left, right = ShelfReplica(a, None), ShelfReplica(b, None)
+    left.enable("u", code, cloud)
+    right.enable("u", code, cloud)
+    # Legacy account, partial series, no chapter one on this device.
+    old = {"book/" + str(9000+i): ["9000", i, "2026"] for i in range(2, 104)}
+    old["progress/9002"] = [8, "2026-01-01T00:00:00Z"]
+    old["folder/f"] = ["Road", None, 1, "2026"]
+    old["member/f/9002"] = True
+    cloud("/v1/shelf", "PUT", {"base":0, "verifier":cloud.verifier,
+        "changes":{fingerprint(key, k):seal(key,k,v) for k,v in old.items()}})
+    assert left.run("u", code, cloud)["sent"] == 1
+    assert len(cloud.entries) == 4
+    idx = fingerprint(key, "album/9000")
+    assert unpack(key,idx,cloud.entries[idx][0])[1][0][0] == "9002"
+    assert right.run("u", code, cloud)["sent"] == 0
+    assert len(b.get_library_series(b.list_library_series()[0]["id"])["members"]) == 102
+    assert b.get_comic_by_source("9002")["progressPage"] == 8
+    assert b.connection.execute("SELECT count(*) FROM comic_collections").fetchone()[0] == 1
+    old_index = cloud.entries[idx]
+    b.update_comic(b.get_comic_by_source("9002")["id"], {"progressPage":9, "lastReadAt":"2026-02-01T00:00:00Z"})
+    assert right.run("u",code,cloud,push_first=True)["sent"] == 1
+    assert cloud.entries[idx] == old_index
+    for db, num in [(a,104),(b,105)]:
+        db.upsert_comic({"sourceId":str(9000+num), "seriesId":"9000","chapterIndex":num,"title":"new"})
+    left.run("u",code,cloud,push_first=True)
+    right.run("u",code,cloud,push_first=True)
+    left.run("u",code,cloud)
+    for db in (a,b):
+        assert db.get_comic_by_source("9104") and db.get_comic_by_source("9105")
+    a.delete_comic(a.get_comic_by_source("9003")["id"])
+    left.run("u",code,cloud)
+    right.run("u",code,cloud)
+    assert not b.get_comic_by_source("9003") and b.get_comic_by_source("9002")["progressPage"] == 9
+    for db in (a,b):
+        db.close()

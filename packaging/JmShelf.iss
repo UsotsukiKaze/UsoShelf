@@ -1,6 +1,6 @@
 #define MyAppName "JmShelf"
-#define MyAppVersion "2.1.2"
-#define MyAppNumericVersion "2.1.2.0"
+#define MyAppVersion "2.1.3"
+#define MyAppNumericVersion "2.1.3.0"
 #define MyAppPublisher "UsotsukiKaze"
 #define MyAppExeName "JmShelf.exe"
 #define MyAppSourceDir GetEnv("JMSHELF_INSTALLER_SOURCE_DIR")

@@ -1,4 +1,4 @@
-import { createMainAccount } from './main-account.js?v=2.1.2';
+import { createMainAccount } from './main-account.js?v=2.1.3';
 import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -572,7 +572,7 @@ async function api(url, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || `请求失败 (${response.status})`), { status: response.status });
   if (options.method && /^(POST|PATCH|DELETE|PUT)$/i.test(options.method) &&
-      /^\/api\/(comics|library-series|collections)(\/|$)/.test(url) && !url.endsWith('/metadata')) {
+      /^\/api\/(comics|library-series|collections|content-ratings?|(online|provider\/favorites)\/[^/]+\/shelf)(\/|\?|$)/.test(url) && !url.endsWith('/metadata')) {
     window.dispatchEvent(new Event('shelf-changed'));
   }
   return data;
@@ -1040,7 +1040,7 @@ function onlineCardTemplate(comic, index = 0) {
   const coverFallback = comic.directCoverUrl && comic.coverUrl !== comic.directCoverUrl
     ? ` data-cover-fallback="${escapeHtml(comic.directCoverUrl)}"`
     : '';
-  const sourceMark = comic.isSourceSeries
+  const sourceMark = comic.isSourceSeries && (comic.episodeCount || comic.episodeManifest?.length) > 1
     ? `系列 · ${comic.episodeCount || comic.episodeManifest.length} 话`
     : `JM${comic.sourceId}`;
   const storageMark = comic.saved
@@ -2274,6 +2274,9 @@ function seriesResumeComic(series) {
 
 function seriesResumeLabel(series, comic = seriesResumeComic(series)) {
   if (!comic) return '暂无可阅读章节';
+  if (series.kind === 'source' && series.memberIds.length === 1 && comic.lastReadAt) {
+    return `上次看到 第 ${Number(comic.progressPage || 0) + 1} 页`;
+  }
   const chapter = Math.max(1, series.memberIds.indexOf(comic.id) + 1);
   return comic.lastReadAt ? `上次看到 第 ${chapter} 话 · 第 ${Number(comic.progressPage || 0) + 1} 页` : '尚未开始阅读';
 }
@@ -2303,7 +2306,7 @@ function seriesCardTemplate(series, revealIndex = 0) {
         <span class="source-series-mark">禁漫书库</span>
         ${libraryStorageBadge(series.members)}
         ${updateCount ? `<span class="series-update-badge">${icon('refresh')}${updateCount} P 更新</span>` : ''}
-        <span class="series-count">${series.members.length} P</span>
+        ${series.members.length > 1 ? `<span class="series-count">${series.members.length} P</span>` : ''}
       </div>
       <h3 class="card-title" title="${escapeHtml(series.displayName)}">${escapeHtml(series.displayName)}</h3>
       <div class="series-progress-note source-series-progress">${icon('book')}<span>${escapeHtml(seriesResumeLabel(series, resume))}</span></div>
@@ -3919,7 +3922,7 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   const updateCount = Number(series.updateAvailableCount || 0);
   const checkLabel = seriesCheckLabel(series.lastCheckedAt);
   $('#series-subtitle').textContent = isSourceSeries
-    ? `${series.members.length} P · 点击右侧分 P 直接阅读`
+    ? (series.members.length > 1 ? `${series.members.length} P · 点击右侧分 P 直接阅读` : '点击章节直接阅读')
     : (resume ? seriesResumeLabel(series, resume) : '选择一本查看详情');
   const updateStatus = $('#series-update-status');
   updateStatus.title = series.updateError || '';
@@ -3935,7 +3938,7 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
       updateStatus.innerHTML = `${icon('tick')}<span><strong>启动及每日检查</strong><small>${escapeHtml(checkLabel)} · 当前没有发现新话</small></span>`;
     }
   }
-  if (isSourceSeries && series.updateSupported && latest) {
+  if (isSourceSeries && series.updateSupported && series.members.length > 1 && latest) {
     updateStatus.insertAdjacentHTML('beforeend', `<span class="series-latest-info"><small>最新话</small><strong>P${escapeHtml(latest.chapterIndex || series.members.length)} · ${escapeHtml(latest.displayName)}</strong></span>`);
   }
   const refreshButton = $('#series-refresh');
@@ -3966,10 +3969,10 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
         bookList.querySelector('.series-chips').innerHTML = seriesChips(cover);
     });
     bookList.innerHTML = `<div class="source-series-hero">
-      <div class="source-series-hero-cover">${cover?.coverPath ? `<img src="${comicCoverUrl(cover)}" alt="${escapeHtml(series.displayName)} 的默认封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}<span>${series.members.length} P</span></div>
+      <div class="source-series-hero-cover">${cover?.coverPath ? `<img src="${comicCoverUrl(cover)}" alt="${escapeHtml(series.displayName)} 的默认封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}${series.members.length > 1 ? `<span>${series.members.length} P</span>` : ''}</div>
       <div class="source-series-hero-info"><strong>JM${escapeHtml(series.sourceSeriesId || cover?.seriesId || cover?.sourceId || '')}</strong><div class="series-chips">${tags}</div></div>
     </div><div class="source-series-chapter-list">${series.members.map((comic, index) => `<button type="button" class="source-series-chapter ${comic.id === resume?.id && comic.lastReadAt ? 'is-resume-chapter' : comic.lastReadAt && comic.progressPage + 1 >= comic.pageCount ? 'is-read-chapter' : ''}" data-action="read-source-series-comic" data-comic-id="${comic.id}" style="--reveal-index:${index}">
-      <b>P${escapeHtml(comic.chapterIndex || index + 1)}</b><span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页${comic.lastReadAt ? ` · 读到 ${Number(comic.progressPage || 0) + 1} 页` : ''}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
+      ${series.members.length > 1 ? `<b>P${escapeHtml(comic.chapterIndex || index + 1)}</b>` : ''}<span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页${comic.lastReadAt ? ` · 读到 ${Number(comic.progressPage || 0) + 1} 页` : ''}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
     </button>`).join('')}</div>`;
   } else {
     bookList.innerHTML = series.members.map((comic, index) => `<div class="custom-volume">

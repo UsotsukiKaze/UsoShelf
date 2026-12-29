@@ -66,6 +66,78 @@ def records(db):
     return result
 
 
+def album_key(name, value):
+    if name.startswith("book/") and value and value[0] and str(value[0]).isdigit():
+        return "album/" + str(value[0])
+
+
+def indexed(records):
+    """One encrypted manifest per JM album, with the first owned chapter first."""
+    result = {}
+    for name, value in records.items():
+        album = album_key(name, value)
+        if album:
+            result.setdefault(album, []).append([name[5:], value[1], value[2]])
+        else:
+            result[name] = value
+    for name, chapters in result.items():
+        if name.startswith("album/"):
+            chapters.sort(key=lambda item: (item[1] or 0, item[0]))
+    return result
+
+
+def expanded(wire):
+    result = {}
+    for name, value in wire.items():
+        if name.startswith("album/"):
+            for source, position, created in value:
+                result["book/" + source] = [name[6:], position, created]
+        else:
+            result[name] = value
+    return result
+
+
+def advance(wire, delta):
+    # A manifest supersedes all legacy chapters for its album in the same commit.
+    if any(name.startswith("album/") for name in delta):
+        for name, value in list(wire.items()):
+            if album_key(name, value) in delta:
+                del wire[name]
+    for name, value in delta.items():
+        if value is None:
+            wire.pop(name, None)
+        else:
+            wire[name] = value
+
+
+def change_batches(local, baseline, key):
+    # Migrate even an album whose last member was removed, with an album tombstone.
+    retire = {}
+    for name, value in baseline.items():
+        album = album_key(name, value)
+        if album:
+            retire.setdefault(album, []).append(name)
+    names = {name for name in local.keys() | baseline.keys()
+             if local.get(name) != baseline.get(name) and not album_key(name, baseline.get(name))}
+    names.update(retire)
+    # A chapter converted back to a standalone book must also be written.
+    names.update(name for name in local if album_key(name, baseline.get(name)))
+    batch, stale, size = {}, [], 0
+    for name in sorted(names):
+        item = fingerprint(key, name)
+        content = seal(key, name, local.get(name))
+        old = [fingerprint(key, old) for old in retire.get(name, ())]
+        cost = len(content) + 80 + 70 * len(old)
+        if batch and (len(batch) >= 500 or size + cost > 3_800_000):
+            yield batch, stale, len(names)
+            batch, stale, size = {}, [], 0
+        batch[name] = (item, content)
+        stale.extend(old)
+        size += cost
+    if batch:
+        yield batch, stale, len(names)
+
+
 # Hydration may fill bibliographic data, never local storage, reading state or queue policy.
 DETAIL_FIELDS = (
     "title", "authors", "tags", "works", "actors", "description", "pageCount",
@@ -144,25 +216,32 @@ class ShelfReplica:
         self.clean = None
         self.retry = {}
         self.hydrated = False
+        self.pending_refresh = False
         with database.lock, database.connection as db:
             db.execute("""CREATE TABLE IF NOT EXISTS shelf_replica(
                 uid TEXT PRIMARY KEY, cursor INTEGER, baseline TEXT, verifier TEXT)""")
 
-    def enable(self, uid, code, remote):
+    def enable(self, uid, code, remote, *, generated=False):
         key = key_bytes(code)
         verifier = fingerprint(key, "JmShelf shelf key:" + uid)
-        info = remote("/v1/shelf?after=9223372036854775807")
-        if info["verifier"] not in (None, verifier):
-            raise HTTPException(403, "同步密钥与当前账号不匹配")
-        with self.database.lock, self.database.connection as db:
-            existing = db.execute("SELECT uid FROM shelf_replica").fetchone()
+        with self.database.lock:
+            existing = self.database.connection.execute("SELECT uid,cursor FROM shelf_replica").fetchone()
             if existing and existing[0] != uid:
                 raise HTTPException(409, "此本地书架已关联其他账号，请先切回原账号")
-        remote("/v1/shelf", "PUT", {"verifier": verifier, "base": info["revision"], "changes": {}})
+        # The first page also carries the verifier. Reuse it during the merge.
+        info = remote("/v1/shelf?after=" + str(existing[1] if existing else 0))
+        if generated and info["verifier"]:
+            raise HTTPException(409, "请在另一台设备查看同步密钥并输入")
+        if info["verifier"] not in (None, verifier):
+            raise HTTPException(403, "同步密钥与当前账号不匹配")
+        if info["verifier"] is None:
+            remote("/v1/shelf", "PUT", {"verifier": verifier, "base": info["revision"], "changes": {}})
+            info["verifier"] = verifier
         with self.database.lock, self.database.connection as db:
             db.execute("INSERT OR IGNORE INTO shelf_replica VALUES(?,0,'{}',?)", (uid, verifier))
+        return info
 
-    def run(self, uid, code, remote):
+    def run(self, uid, code, remote, *, first=None, progress=lambda *args: None, push_first=False):
         key = key_bytes(code)
         database = self.database
         verifier = fingerprint(key, "JmShelf shelf key:" + uid)
@@ -173,8 +252,14 @@ class ShelfReplica:
             raise HTTPException(409, "请重新开启书架同步")
         cursor = state[0]
         incoming = {}
-        while True:
-            delta = remote("/v1/shelf?after=" + str(cursor))
+        # The server atomically checks the base revision before accepting writes.
+        # If there is nothing to submit, fall back to a pull below.
+        total = 0
+        while not push_first:
+            progress("pull", len(incoming), total)
+            delta = first or remote("/v1/shelf?after=" + str(cursor))
+            first = None
+            total = delta.get("total") or total
             if delta["verifier"] != verifier or delta["revision"] < cursor:
                 raise HTTPException(409, "云端版本或密钥已变化")
             for item, content, cursor in delta["rows"]:
@@ -183,35 +268,34 @@ class ShelfReplica:
             if not delta["more"]:
                 break
 
+        progress("merge", len(incoming))
         with database.lock, database.connection as db:
             # Detect edits by this connection and by other connections during network I/O.
             version = db.execute("PRAGMA data_version").fetchone()[0]
-            if not incoming and self.clean == (uid, cursor, db.total_changes, version):
+            if not push_first and not incoming and not self.pending_refresh and self.clean == (uid, cursor, db.total_changes, version):
                 if self.retry:
                     self.schedule_details()
                 return {"received": 0, "sent": 0, "updated": False, "revision": cursor}
-            baseline = json.loads(state[1])
+            wire = json.loads(state[1])
             local = records(db)
             accepted = {}
-            for name, value in incoming.items():
-                old = baseline.get(name)
-                mine = local.get(name)
-                if mine != old and mine != value:
-                    if old is None and value is None:
-                        # A tombstone predating the first merge must not erase a new local addition.
+            if incoming:
+                before = expanded(wire)
+                advance(wire, incoming)
+                after = expanded(wire)
+                # Merge at chapter granularity. Concurrent additions to the same
+                # album survive, and an unchanged sibling cannot undo a local edit.
+                for name in before.keys() | after.keys():
+                    old, value = before.get(name), after.get(name)
+                    mine = local.get(name)
+                    if old == value or mine == value:
                         continue
-                    if name.startswith("progress/") and mine and value and mine[1] > value[1]:
-                        baseline[name] = value
-                        continue
-                    if mine is None and old is not None:
-                        baseline[name] = value
-                        continue
-                if mine != value:
+                    if mine != old:
+                        if name.startswith("progress/") and mine and value and mine[1] > value[1]:
+                            continue
+                        if mine is None and old is not None:
+                            continue
                     accepted[name] = value
-                if value is None:
-                    baseline.pop(name, None)
-                else:
-                    baseline[name] = value
             if accepted:
                 db.execute("BEGIN IMMEDIATE")
                 sources = apply(db, accepted)
@@ -220,33 +304,42 @@ class ShelfReplica:
                 sources = set()
             if incoming:
                 db.execute("UPDATE shelf_replica SET cursor=?,baseline=? WHERE uid=?",
-                           (cursor, json.dumps(baseline), uid))
+                           (cursor, json.dumps(wire), uid))
 
             changes_seen = db.total_changes
 
+        # A failed upload must not hide already committed incoming changes on retry.
+        self.pending_refresh |= bool(accepted)
         for source in sources:
             database.ensure_source_series(source)
 
-        changed = [name for name in sorted(local.keys() | baseline.keys()) if local.get(name) != baseline.get(name)]
-        for offset in range(0, len(changed), 500):
-            names = changed[offset:offset + 500]
-            batch = {fingerprint(key, name): seal(key, name, local.get(name)) for name in names}
-            result = remote("/v1/shelf", "PUT", {"verifier": verifier, "base": cursor, "changes": batch})
+        packed = indexed(local)
+        sent = 0
+        for batch, retired, total_changes in change_batches(packed, wire, key):
+            progress("push", sent, total_changes)
+            body = {"verifier": verifier, "base": cursor, "indexed": dict(batch.values()), "retire": retired}
+            try:
+                result = remote("/v1/shelf", "PUT", body)
+            except HTTPException as exc:
+                if push_first and exc.status_code == 409:
+                    retry = self.run(uid, code, remote, progress=progress)
+                    retry["sent"] += sent
+                    return retry
+                raise
             cursor = result["revision"]
-            for name in names:
-                if name in local:
-                    baseline[name] = local[name]
-                else:
-                    baseline.pop(name, None)
+            advance(wire, {name: packed.get(name) for name in batch})
+            sent += len(batch)
             with database.lock, database.connection as db:
                 db.execute("UPDATE shelf_replica SET cursor=?,baseline=? WHERE uid=?",
-                           (cursor, json.dumps(baseline), uid))
+                           (cursor, json.dumps(wire), uid))
                 changes_seen += 1
+        if push_first and not sent:
+            return self.run(uid, code, remote, progress=progress)
         self.clean = (uid, cursor, changes_seen, version)
-        refreshed = self.hydrated
-        self.hydrated = False
+        refreshed = self.hydrated or self.pending_refresh
+        self.hydrated = self.pending_refresh = False
         self.schedule_details()
-        return {"received": len(accepted), "sent": len(changed), "updated": refreshed, "revision": cursor}
+        return {"received": len(accepted), "sent": sent, "updated": refreshed, "revision": cursor}
 
     def schedule_details(self):
         if self.worker and self.worker.is_alive():

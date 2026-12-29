@@ -6,13 +6,13 @@ const path = require('node:path');
 async function check(browser, assets, width, mobile) {
   const page = await browser.newPage({ viewport: { width, height: 760 }, isMobile: mobile, hasTouch: mobile });
   const errors = [];
-  const chapters = [1, 2].map(index => ({
+  const chapters = Array.from({length:14},(_,i)=>i+1).map(index => ({
     id:'chapter-'+index, sourceId:'4000'+index, seriesId:'40001', title:'测试章节 '+index,
-    displayName:'测试章节 '+index, chapterIndex:index, pageCount:12, coverPath:'cover',
+    displayName:'青空物语 · 第 '+index+' 话', chapterIndex:index, pageCount:12, coverPath:'cover',
     authors:['青石','月桂'], tags:['旅行','晴天','日常','故事'], works:['海岸线'],
     actors:['小夏'], collections:[], lastReadAt:index===2?'2025-12-12T00:00:00Z':null,
   }));
-  const series = {id:'preview-demo',kind:'source',sourceSeriesId:'40001',displayName:'测试系列',
+  const series = {id:'preview-demo',kind:'source',sourceSeriesId:'40001',displayName:'青空物语 · 一起去看海', updateSupported:true,
     members:chapters,memberIds:chapters.map(chapter=>chapter.id),resumeComicId:chapters[1].id};
   page.on('pageerror', error => errors.push(error.message));
   const profile = { id: 'test-uid', email:'reader@example.test', qq: '200001234', nickname: '山野来信', profileVersion: 1 };
@@ -20,6 +20,9 @@ async function check(browser, assets, width, mobile) {
   let jmUser = null;
   let cancelled = false;
   let avatarRequests = 0;
+  let sync = false, uploads = 0;
+  let releaseSync;
+  const waitForUpload = new Promise(resolve => { releaseSync = resolve; });
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -28,8 +31,31 @@ async function check(browser, assets, width, mobile) {
       avatarRequests++;
       return route.fulfill({ path: path.resolve('public/ukp.png'), contentType: 'image/png' });
     }
+    if (name.startsWith('/media/cover/')) {
+      return route.fulfill({ contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#578490"/><circle cx="144" cy="98" r="47" fill="#fae4bb"/><path d="M0 209L80 110L210 265L240 200V320H0Z" fill="#182b4a"/><path d="M0 258L168 149L240 230V320H0Z" fill="#1a3042"/></svg>' });
+    }
     if (name.startsWith('/api/')) {
       assert.notEqual(name, '/api/account/main/captcha');
+      if (name === '/api/account/main/sync/status') {
+        return route.fulfill({ json:{phase:'push',done:500,total:720} });
+      }
+      if (name === '/api/account/main/sync') {
+        const options = request.postDataJSON();
+        if (options.disable) sync = false;
+        else {
+          uploads++;
+          if (uploads === 1) {
+            assert.equal(options.enable,true);
+            await waitForUpload;
+          } else {
+            assert.equal(options.enable,false);
+            assert(options.changed || uploads === 3);
+          }
+          if (uploads === 2) return route.fulfill({ status:503, json:{error:'offline'} });
+          sync = true;
+        }
+        return route.fulfill({ json:{available:true,profile:mainProfile,sync,received:0,sent:sync?1:0} });
+      }
       if (name === '/api/account/main/email') {
         const body = request.postDataJSON();
         assert.ok(!('captchaId' in body || 'captchaAnswer' in body));
@@ -62,7 +88,9 @@ async function check(browser, assets, width, mobile) {
           mainProfile = profile;
           return route.fulfill({ json: { available: true, profile, remembered: true } });
         }
-        if (cancelled) mainProfile = profile;
+        if (cancelled) mainProfile = {...profile, role:'root', stats:{
+          registered:123,online:7,active24h:42,recentLogin:1798505100,recentSeen:1798505800
+        }};
         return route.fulfill({ json: { available:true, confirmed:cancelled, profile:mainProfile } });
       }
       if (name === '/api/provider/login') jmUser = request.postDataJSON().username;
@@ -112,6 +140,10 @@ async function check(browser, assets, width, mobile) {
       assert.equal(await chips.locator('[data-online-mode="tag"]:visible').count(),4);
       assert.equal(await chips.locator('[data-online-mode="work"]:visible').count(),1);
       assert.equal(await chapterList.evaluate(el => el.clientHeight),height);
+      const bounds = await preview.locator('.series-view-card').boundingBox();
+      assert(bounds.width >= 900 && bounds.height > 600);
+      assert(await chapterList.evaluate(el => el.scrollHeight > el.clientHeight));
+      await preview.locator('.series-view-card').screenshot({ path:'build/library-desktop.png' });
       await preview.locator('[data-close-modal="series-dialog"]').click();
     }
     if (mobile) await page.locator('#mobile-nav-toggle').click();
@@ -121,6 +153,22 @@ async function check(browser, assets, width, mobile) {
     await card.locator('#account-email').fill(profile.email);
     assert.equal(await card.locator('.human-check, #human-answer').count(), 0);
     await card.locator('[data-main=send]').click();
+    const send = card.locator('[data-main=send]');
+    await card.getByText(/60 秒后重发/).waitFor();
+    assert(await send.isDisabled());
+    await card.locator('#account-email').fill('other@example.test');
+    assert(await send.isEnabled());
+    await card.locator('#account-email').fill(profile.email.toUpperCase());
+    assert(await send.isDisabled());
+    await card.locator('#account-email').fill(profile.email);
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 61000;
+    });
+    await card.getByText('重新发送',{exact:true}).waitFor();
+    assert(await send.isEnabled());
+    await send.click();
+    await card.getByText(/60 秒后重发/).waitFor();
     const otp = card.locator('#account-code');
     const paste = text => otp.evaluate((input, value) => {
       const transfer = new DataTransfer();
@@ -146,6 +194,7 @@ async function check(browser, assets, width, mobile) {
     await card.locator('[data-main=bind-qq]').click();
     await card.locator('#account-command').getByText(/jm测试绑定/).waitFor();
     assert.equal(avatarRequests, 0);
+    assert(await card.locator('#account-overview').isHidden());
     await card.locator('[data-main=home]:visible').click();
     await page.waitForFunction(async () => document.querySelector('#account-signed-in').getClientRects().length > 0);
     await card.locator('[data-main=bind-qq]').click();
@@ -162,6 +211,33 @@ async function check(browser, assets, width, mobile) {
       return Math.abs(center('.account-portrait') - center('#account-title'));
     });
     assert(align < 1);
+    assert.equal(await card.locator('#users-total').innerText(),'123');
+    await card.locator('.account-card').screenshot({ path: 'build/root-profile-' + width + '.png' });
+    await card.locator('[data-main=sync]').click();
+    await card.locator('[data-main=enable]').click();
+    await card.getByText('500 / 720').waitFor();
+    assert(await card.locator('[data-main=enable]').isDisabled());
+    await card.locator('.account-card').screenshot({ path:'build/sync-'+width+'.png' });
+    const edit = () => page.evaluate(() => window.dispatchEvent(new Event('shelf-changed')));
+    await edit();
+    await edit();
+    releaseSync();
+    await card.getByText('同步完成',{exact:true}).waitFor();
+    await card.getByText('待同步',{exact:true}).waitFor();
+    assert.equal(uploads,2);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await card.getByText('同步完成',{exact:true}).waitFor();
+    assert.equal(uploads,3);
+    const uploaded = page.waitForResponse(r => r.url().endsWith('/sync'));
+    await edit();
+    await uploaded;
+    assert.equal(uploads,4);
+    await card.locator('[data-main=disable]').click();
+    await card.locator('#sync-key').waitFor();
+    await edit();
+    await page.waitForTimeout(750);
+    assert.equal(uploads,4);
+    await card.locator('[data-main=home]:visible').click();
     await card.locator('.account-card').screenshot({ path: 'build/account-verified-' + width + '.png' });
     await card.locator('[data-main=signout]').click();
     assert.equal(await card.locator('.human-check, #human-answer').count(), 0);

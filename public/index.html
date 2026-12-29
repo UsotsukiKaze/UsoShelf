@@ -17,9 +17,9 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=2.1.2">
-  <link rel="stylesheet" href="/favorites.css?v=2.1.2">
-  <link rel="stylesheet" href="/account.css?v=2.1.2">
+  <link rel="stylesheet" href="/styles.css?v=2.1.3">
+  <link rel="stylesheet" href="/favorites.css?v=2.1.3">
+  <link rel="stylesheet" href="/account.css?v=2.1.3">
 </head>
 <body>
   <div id="launch-screen" role="status">
@@ -382,7 +382,21 @@
             <button type="button" data-main="email">返回登录</button>
           </div>
         </form>
+        <div id="sync-progress" class="hidden">
+          <div><span id="sync-stage" role="status"></span><span id="sync-count"></span></div>
+          <progress id="sync-meter" max="1" aria-label="书架同步进度"></progress>
+        </div>
         <div id="account-signed-in" class="hidden">
+          <section id="account-overview" class="hidden" aria-label="账号统计">
+            <header>服务概览 <span>ROOT</span></header>
+            <div class="account-totals">
+              <div><strong id="users-total"></strong>注册用户</div>
+              <div><strong id="users-online"></strong>在线 · 5 分钟</div>
+              <div><strong id="users-active"></strong>24 小时活跃</div>
+            </div>
+            <div class="account-recent">其他用户最近登录<time id="users-login"></time></div>
+            <div class="account-recent">其他用户最近活动<time id="users-seen"></time></div>
+          </section>
           <button type="button" class="identity-option" data-main="sync"><span>云端书架</span><small id="sync-label">设置同步</small></button>
           <button type="button" class="identity-option" data-main="bind-jm"><span>JM 账号</span><small id="linked-jm">关联</small></button>
           <button type="button" class="identity-option" data-main="bind-qq"><span>QQ 资料</span><small id="linked-qq">通过 UBot 绑定</small></button>
@@ -565,6 +579,6 @@
   </section>
 
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
-  <script type="module" src="/app.js?v=2.1.2"></script>
+  <script type="module" src="/app.js?v=2.1.3"></script>
 </body>
 </html>

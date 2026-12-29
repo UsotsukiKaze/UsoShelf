@@ -76,3 +76,29 @@ html.android-app #account-dialog .account-links button { min-height: 48px; }
   #account-dialog #account-code { font-size: 14px; letter-spacing: 0; padding-left: 47px; }
   #account-dialog .mail-code span { left: 10px; }
 }
+#account-dialog .mail-verify button { min-width: 7em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#account-dialog .mail-verify button:disabled { color: var(--muted); cursor: default; opacity: 1; }
+#sync-progress { margin: 0 2px 16px; }
+#sync-progress > div { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+#sync-count { color: var(--accent); font-variant-numeric: tabular-nums; }
+#sync-meter { display: block; margin-top: 8px; width: 100%; height: 7px; border: 0; border-radius: 8px; overflow: hidden; accent-color: var(--accent); }
+#sync-meter::-webkit-progress-bar { background: var(--panel-2); }
+#sync-meter::-webkit-progress-value { background: var(--accent); border-radius: 8px; }
+#sync-meter:indeterminate { appearance: none; background: var(--panel-2); }
+#sync-meter:indeterminate::-webkit-progress-bar { background: linear-gradient(90deg,transparent,var(--accent),transparent) 50% 0 / 55% 100% no-repeat; }
+@media (prefers-reduced-motion: no-preference) {
+  #sync-meter:indeterminate::-webkit-progress-bar { animation: shelf-transfer 1.3s ease-in-out infinite alternate; }
+  @keyframes shelf-transfer { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+}
+@media (max-width: 360px) {
+  #account-dialog .mail-verify button { min-width: 6em; padding-inline: 5px; }
+}
+#account-overview { background:var(--panel-2); border-radius:16px; padding:14px; margin-bottom:8px; font-variant-numeric:tabular-nums; }
+#account-overview header, .account-recent {display:flex;justify-content:space-between; align-items:center; gap:6px}
+#account-overview header {font-weight:650;font-size:14px}
+#account-overview header span {font-size:10px;letter-spacing:.1em;color:var(--accent)}
+.account-totals {display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin:12px -6px;font-size:11px;color:var(--muted)}
+.account-totals strong {display:block;font-size:21px;line-height:1.5;color:var(--text)}
+#users-online {color:var(--accent)}
+.account-recent {color:var(--muted);font-size:12px;line-height:1.8;flex-wrap:wrap}
+.account-recent time {color:var(--text)}

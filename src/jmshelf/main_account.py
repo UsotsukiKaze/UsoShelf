@@ -7,11 +7,11 @@ import os
 import secrets
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import urllib3
 from fastapi import Body, Depends, HTTPException, Request, APIRouter
 
 from . import __version__
@@ -19,9 +19,13 @@ from .shelf_sync import ShelfReplica
 from .jm_session import SessionRecovery, expired, session_key
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def account_pool(url):
+    # Reuse TCP/TLS connections without carrying cookies or auth between requests.
+    proxy = urllib.request.getproxies().get(url.scheme)
+    options = dict(maxsize=4, cert_reqs="CERT_REQUIRED", timeout=urllib3.Timeout(connect=5, read=14))
+    if proxy and url.hostname not in {"localhost", "127.0.0.1", "::1"} and not urllib.request.proxy_bypass(url.hostname):
+        return urllib3.ProxyManager(proxy, **options)
+    return urllib3.PoolManager(**options)
 
 
 def install_main_account(app, data_root: Path, protect, unprotect, device_name: str, database, provider):
@@ -32,8 +36,9 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
                    and (url.scheme == "https" or (loopback and url.scheme == "http")))
     file = data_root / "main-account.dat"
     lock = threading.RLock()
-    opener = urllib.request.build_opener(NoRedirect)
+    pool = account_pool(url) if enabled else None
     current = {}
+    binding_checked = 0
     pending = None
 
     def read(path):
@@ -80,26 +85,26 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             headers["X-JmShelf-Claim"] = claim
         if token:
             headers["Authorization"] = "Bearer " + token
-        req = urllib.request.Request(endpoint + path, data=data, headers=headers, method=method)
         try:
-            with opener.open(req, timeout=12) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as exc:
+            response = pool.request(method, endpoint + path, body=data, headers=headers,
+                                    redirect=False, retries=False)
+            if 200 <= response.status < 300:
+                return json.loads(response.data)
             try:
-                error = json.loads(exc.read(8192))
+                error = json.loads(response.data[:8192])
             except ValueError:
                 error = None
             message = error.get("detail") if isinstance(error, dict) else None
-            if exc.code == 403 and isinstance(error, dict) and (
+            if response.status == 403 and isinstance(error, dict) and (
                 str(error.get("error_code")) == "1010" or error.get("error_name") == "browser_signature_banned"
             ):
                 message = "账号请求被 Cloudflare 拦截（1010）"
-                ray = exc.headers.get("CF-Ray", "")
+                ray = response.headers.get("CF-Ray", "")
                 if ray:
                     message += f"。联系维护者时请提供 Ray ID {ray}"
-            raise HTTPException(exc.code if exc.code < 500 else 502,
-                                message if isinstance(message, str) else "请检查输入内容") from None
-        except (OSError, ValueError):
+            raise HTTPException(response.status if 400 <= response.status < 500 else 502,
+                                message if isinstance(message, str) else "账号服务返回异常") from None
+        except (OSError, ValueError, urllib3.exceptions.HTTPError):
             raise HTTPException(503, "暂时无法连接账号服务") from None
 
     def authorized(path, method="GET", body=None, claim=None):
@@ -154,6 +159,9 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             provider.logout()
 
     def disconnect():
+        nonlocal binding_checked
+        binding_checked = 0
+        report("idle")
         if current:
             logout_linked(local().get("jm"))
         current.clear()
@@ -183,11 +191,13 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
 
     @router.post("")
     def login(payload: dict = Body(...)):
+        nonlocal binding_checked
         with lock:
             if current:
                 raise HTTPException(409, "请先退出当前账号")
             route = "/v1/email/verify" if payload.get("purpose") else "/v1/sessions"
             result = remote(route, "POST", payload)
+            binding_checked = time.monotonic() if "binding" in result else 0
             remembered = persist(result)
             return {**snapshot(), "remembered": remembered}
 
@@ -245,10 +255,18 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
     def handle(name):
         return hashlib.sha256((uid() + "/" + name.casefold()).encode()).hexdigest()
 
-    def subscription():
-        info = authorized("/v1/shelf?after=9223372036854775807")
-        current["binding"] = info["binding"]
+    def shelf_request(path, method="GET", body=None):
+        nonlocal binding_checked
+        if method == "GET":
+            path += "&layout=2"
+        info = authorized(path, method, body)
+        if "binding" in info:
+            current["binding"] = info["binding"]
+            binding_checked = time.monotonic()
         return info
+
+    def subscription():
+        return shelf_request("/v1/shelf?after=9223372036854775807")
 
     @router.post("/jm")
     def bind_jm(payload: dict = Body(...)):
@@ -310,9 +328,10 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             return provider.logout()
 
     @router.post("/resume")
-    def resume():
+    def resume(reuse_binding: bool = False):
         with lock:
-            link = subscription()["binding"]
+            link = (current.get("binding") if reuse_binding and binding_checked and time.monotonic() - binding_checked < 5
+                    else subscription()["binding"])
             prefs = local()
             credentials = prefs.get("jm")
             if credentials and handle(credentials["username"]) != link:
@@ -347,6 +366,17 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
 
     replica = ShelfReplica(database, provider)
 
+    # Status must stay readable while the account lock is held by network I/O.
+    progress = {"phase": "idle"}
+
+    def report(phase, done=0, total=0):
+        nonlocal progress
+        progress = {"phase": phase, "done": done, "total": total}
+
+    @router.get("/sync/status")
+    def sync_status():
+        return progress
+
     @router.post("/sync")
     def sync(payload: dict = Body(default_factory=dict)):
         with lock:
@@ -354,21 +384,27 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             if payload.get("disable"):
                 prefs.pop("key", None)
                 save(local_file(), prefs)
+                report("idle")
                 return snapshot()
-            key = prefs.get("key")
-            if not key:
-                if not payload.get("enable"):
-                    raise HTTPException(409, "请先开启书架同步")
-                key = str(payload.get("key") or "").strip()
+            report("connect")
+            try:
+                key = prefs.get("key")
+                first = None
                 if not key:
-                    if subscription()["verifier"]:
-                        raise HTTPException(409, "请在另一台设备查看同步密钥并输入")
-                    key = secrets.token_urlsafe(32)
-                replica.enable(uid(), key, authorized)
-                prefs["key"] = key
-                save(local_file(), prefs)
-            result = replica.run(uid(), key, authorized)
-            return {**result, **snapshot()}
+                    if not payload.get("enable"):
+                        raise HTTPException(409, "请先开启书架同步")
+                    supplied = str(payload.get("key") or "").strip()
+                    key = supplied or secrets.token_urlsafe(32)
+                    first = replica.enable(uid(), key, shelf_request, generated=not supplied)
+                    prefs["key"] = key
+                    save(local_file(), prefs)
+                result = replica.run(uid(), key, shelf_request, first=first, progress=report,
+                                     push_first=bool(payload.get("changed")) and first is None)
+                report("complete")
+                return {**result, **snapshot()}
+            except Exception:
+                report("failed")
+                raise
 
     @router.get("/key")
     def show_key():
@@ -420,6 +456,8 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             stop.set()
             wake.set()
             worker.join(timeout=1)
+            if pool is not None:
+                pool.clear()
             return not worker.is_alive()
 
         return close
