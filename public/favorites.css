@@ -32,7 +32,7 @@ button.jm-heart[aria-busy=true] .icon {
 :is(.detail-actions,.query-actions,.library-actions) .jm-heart[aria-pressed=mixed] .icon {opacity:.66}
 :is(.detail-actions,.query-actions,.library-actions) .jm-heart:active .icon {transform:scale(.89)}
 .source-series-hero .jm-heart {
-  position:absolute;right:5px;top:5px;width:34px;height:34px;z-index:4;
+  position:absolute;right:5px;top:17px;width:34px;height:34px;z-index:4;
   background:var(--panel);box-shadow:0 2px 8px #0002;opacity:1
 }
 .source-series-hero .jm-heart .icon {width:18px;height:18px}

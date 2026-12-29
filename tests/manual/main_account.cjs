@@ -153,6 +153,12 @@ async function check(browser, assets, width, mobile) {
       const bounds = await preview.locator('.series-view-card').boundingBox();
       assert(bounds.width >= 900 && bounds.height > 600);
       assert(await chapterList.evaluate(el => el.scrollHeight > el.clientHeight));
+      const cover = preview.locator('.source-series-hero-cover img');
+      await page.waitForFunction(() => document.querySelector('.source-series-hero-cover img')?.naturalWidth);
+      assert.equal(await cover.evaluate(img => getComputedStyle(img).objectFit), 'contain');
+      await preview.locator('.source-series-hero').evaluate(hero => { hero.scrollTop = 0; });
+      assert((await cover.boundingBox()).y - (await chapterList.boundingBox()).y >= 10);
+      assert(await preview.locator('.source-series-hero').evaluate(hero => hero.scrollHeight <= hero.clientHeight + 1));
       await preview.locator('.series-view-card').screenshot({ path:'build/library-desktop.png' });
       await preview.locator('.series-more summary').click();
       await preview.getByRole('button', { name: '本子详情' }).click();

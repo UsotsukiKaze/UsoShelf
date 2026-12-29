@@ -511,11 +511,11 @@ html[data-theme] .detail-body .drawer-footer { background: var(--panel); }
 .series-book-copy strong { font-size: 12px; }
 .series-book-copy small { margin-top: 5px; color: #777a81; font-size: 9px; }
 .series-book-list.is-source-series { height: 100%; min-height: 0; grid-template-columns: clamp(190px, 24vw, 248px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; align-items: start; overflow: hidden; }
-.source-series-hero { position: sticky; top: 0; display: grid; gap: 8px; }
-.source-series-hero-cover { position: relative; width: 100%; height: clamp(158px, 31dvh, 314px); aspect-ratio: 3 / 4.15; overflow: hidden; border: 1px solid rgba(91,181,194,.25); border-radius: 12px; background: linear-gradient(145deg, #292c33, #17191e); box-shadow: 0 18px 46px rgba(0,0,0,.3); }
-.source-series-hero-cover img { width: 100%; height: 100%; object-fit: cover; }
+.source-series-hero { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; }
+.source-series-hero-cover { position: relative; width: 100%; height: min(32dvh, 304px); min-height: 0; flex: 0 1 auto; overflow: hidden; border: 1px solid rgba(91,181,194,.25); border-radius: 12px; background: linear-gradient(145deg, #292c33, #17191e); box-shadow: 0 18px 46px rgba(0,0,0,.3); }
+.source-series-hero-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .source-series-hero-cover > span:last-child:not(.series-book-cover-empty) { position: absolute; z-index: 5; right: 9px; bottom: 9px; padding: 5px 8px; border-radius: 8px; background: rgba(8,10,12,.84); color: #a5dfe4; font-size: 9px; backdrop-filter: blur(8px); }
-.source-series-hero-info { min-width: 0; display: grid; gap: 5px; padding: 2px 3px; }
+.source-series-hero-info { min-width: 0; flex: 0 0 auto; display: grid; gap: 5px; padding: 2px 3px; }
 .source-series-hero-info > strong { color: #92d7dd; font: 11px Georgia, serif; }
 .source-series-hero-info > span { overflow: hidden; color: #777b82; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .source-series-hero-info > div { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -2268,6 +2268,7 @@ html[data-theme=light] #series-builder-form {--series-accent:#934a20}
 #detail-drawer:not(.is-remote-favorite) #detail-rematch {width:44px;height:40px}
 
 .source-series-hero {
+  padding-top: 12px;
   max-height: 100%;
   overflow-y: auto;
   overflow-x: hidden;

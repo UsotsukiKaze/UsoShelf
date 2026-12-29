@@ -212,7 +212,8 @@ def test_native_multi_p_series_has_direct_chapter_layout_and_one_book_count() ->
     assert "series-latest-info" in javascript
     assert ".series-view-card.is-source-series" in stylesheet
     assert "height: clamp(600px, 84dvh, 880px)" in stylesheet
-    assert "height: clamp(158px, 31dvh, 314px)" in stylesheet
+    assert "height: min(32dvh, 304px); min-height: 0; flex: 0 1 auto" in stylesheet
+    assert ".source-series-hero-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }" in stylesheet
     assert ".detail-drawer.is-source-series-detail" in stylesheet
     assert "height: 0; flex: 1 1 0" in stylesheet
     assert ".source-series-progress .icon" in stylesheet
