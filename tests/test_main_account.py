@@ -184,10 +184,15 @@ def test_received_download_and_series_updates_stay_online(tmp_path, monkeypatch)
     app = create_app(tmp_path / "device")
     receiver = app.state.database
     provider = Mock()
-    provider.inspect_series.return_value = {"items": [{
-        "sourceId": "12346", "title": "第二话", "storageKind": "download",
-        "sourceStatus": "matched", "rootPath": "/foreign", "progressPage": 99,
-    }]}
+    provider.inspect_series.side_effect = [
+        {"items": [{"sourceId": "12345", "title": "旧索引"}]},
+        {"seriesTitle": "测试系列", "tags": ["科幻"], "works": ["测试作品"], "actors": ["读者"],
+         "updatedAtSource": "2026-06-10", "items": [
+             {"sourceId": "12346", "title": "第二话", "storageKind": "download",
+              "sourceStatus": "matched", "rootPath": "/foreign", "progressPage": 99},
+             {"sourceId": "12347", "title": "未入库的新话"},
+         ]},
+    ]
     for queue in [app.state.downloads, getattr(app.state, "caches", None)]:
         if queue is not None:
             monkeypatch.setattr(queue, "enqueue", Mock(side_effect=AssertionError("unexpected download")))
@@ -202,11 +207,29 @@ def test_received_download_and_series_updates_stay_online(tmp_path, monkeypatch)
         receiver.upsert_comic({"sourceId": "12345", "seriesId": "12345", "chapterIndex": 1,
                                "title": "第一话", "rootPath": "/local", "storageKind": "download"})
         left.run("u", key, cloud)
-        right.run("u", key, cloud)
+        receiver.upsert_comic({"sourceId": "20000", "title": "本机已有的作品"})
+
+        def fail_upload(path, method="GET", body=None):
+            if method == "PUT":
+                raise HTTPException(503, "云端暂时不能上传")
+            return cloud(path, method, body)
+
+        with pytest.raises(HTTPException, match="云端暂时不能上传"):
+            right.run("u", key, fail_upload)
+        assert right.worker is not None
         right.worker.join(2)
+        assert right.details_status() == {"revision": 1, "working": False}
+        assert provider.inspect_series.call_count == 2
+        provider.inspect_series.assert_called_with("12345", fresh=True, background=True)
+        assert receiver.get_comic_by_source("12347") is None
         new = receiver.get_comic_by_source("12346")
         assert new["sourceStatus"] == "online" and not new["rootPath"]
         assert new["title"] == "第二话" and new["progressPage"] == 3
+        assert new["seriesTitle"] == "测试系列" and new["updatedAtSource"] == "2026-06-10"
+        assert new["tags"] == ["科幻"] and new["works"] == ["测试作品"] and new["actors"] == ["读者"]
+        # Only the existing first chapter and the standalone book need uploading.
+        assert right.run("u", key, cloud)["sent"] == 2
+        assert right.run("u", key, cloud)["sent"] == 0
         assert receiver.get_comic_by_source("12345")["rootPath"] == "/local"
         assert new["storageKind"] == "remote" and not new["storageComplete"]
         receiver.update_comic(new["id"], {"storageKind": "cache", "rootPath": "/read-cache",

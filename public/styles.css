@@ -1783,7 +1783,10 @@ html[data-theme] .modal:not(.hidden):not(.is-closing) .modal-card { animation-du
 .series-more { position: relative; }
 .series-more summary { display: grid; place-items: center; list-style: none; cursor: pointer; font-size: 21px; }
 .series-more summary::-webkit-details-marker { display: none; }
+.series-more-menu > .button { width: 100%; justify-content: flex-start; white-space: nowrap; }
+.series-more-menu > .button + .button { margin-top: 4px; }
 .series-more-menu {
+  width: max-content;
   position: absolute;
   z-index: 3;
   inset-inline-start: 0;

@@ -377,6 +377,10 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
     def sync_status():
         return progress
 
+    @router.get("/sync/details")
+    def sync_details():
+        return replica.details_status()
+
     @router.post("/sync")
     def sync(payload: dict = Body(default_factory=dict)):
         with lock:
@@ -458,7 +462,8 @@ def install_main_account(app, data_root: Path, protect, unprotect, device_name: 
             worker.join(timeout=1)
             if pool is not None:
                 pool.clear()
-            return not worker.is_alive()
+            details_stopped = replica.stop_details()
+            return not worker.is_alive() and details_stopped
 
         return close
 

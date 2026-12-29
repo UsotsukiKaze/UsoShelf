@@ -176,6 +176,38 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
   let syncDelay = 3000, dirty = false, autoTimer, progressTimer, hideTimer, syncStep = '';
   let refreshPending = false;
   let syncId = 0;
+  let detailsTimer, detailsPolling = false, detailsRevision = 0;
+  let shelfReload = Promise.resolve();
+
+  function reloadInOrder(options) {
+    const result = shelfReload.then(() => reloadShelf(options));
+    shelfReload = result.catch(() => {});
+    return result;
+  }
+
+  function scheduleDetails(delay = 15000) {
+    clearTimeout(detailsTimer);
+    if (!document.hidden) detailsTimer = setTimeout(checkDetails, delay);
+  }
+
+  async function checkDetails() {
+    if (detailsPolling || document.hidden) return;
+    detailsPolling = true;
+    let delay = 15000;
+    try {
+      const status = await request('/sync/details');
+      if (status.working) delay = 1000;
+      if (Number.isSafeInteger(status.revision) && status.revision !== detailsRevision) {
+        await reloadInOrder({ detailsOnly: true });
+        detailsRevision = status.revision;
+      }
+    } catch {
+      // Retry the local refresh independently of the account service.
+    } finally {
+      detailsPolling = false;
+      scheduleDetails(delay);
+    }
+  }
   function step(phase, done = 0, total = 0) {
     syncStep = phase;
     const meter = get('sync-meter');
@@ -217,7 +249,10 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
       schedule(650);
     }
   });
-  window.addEventListener('online', () => schedule(0));
+  window.addEventListener('online', () => {
+    schedule(0);
+    scheduleDetails(0);
+  });
 
   async function synchronize(enable = false) {
     if (syncing || !account.profile || (!account.sync && !enable)) return;
@@ -243,7 +278,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
       if (result.received || result.updated || refreshPending) {
         refreshPending = true;
         step('refresh');
-        await reloadShelf();
+        await reloadInOrder();
         refreshPending = false;
       }
       if (owner !== account.profile?.id || id !== syncId) return;
@@ -265,6 +300,7 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
       syncing = false;
       render();
       schedule(dirty ? 350 : syncDelay);
+      if (!detailsPolling) scheduleDetails(250);
     }
   }
 
@@ -485,11 +521,13 @@ export function createMainAccount({ api, provider, openModal, toast, refreshJM, 
   function start() {
     if (ready) return;
     ready = refresh(false);
+    scheduleDetails(0);
     ready.then(() => {
       if (account.profile) restore();
     });
     document.addEventListener('visibilitychange', () => {
       updateSend();
+      scheduleDetails(0);
       if (document.hidden) {
         schedule(0);
         return;

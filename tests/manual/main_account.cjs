@@ -21,6 +21,11 @@ async function check(browser, assets, width, mobile) {
   let cancelled = false;
   let avatarRequests = 0;
   let sync = false, uploads = 0;
+  let detailsReady = false, detailsReloads = 0;
+  const syncedChapter = { ...chapters[0], id:'synced-chapter', sourceId:'50001', seriesId:'50001',
+    coverPath:null, displayName:'同步来的系列 · 第一话', pageCount:0 };
+  const syncedSeries = { ...series, id:'synced-series', sourceSeriesId:'50001',
+    displayName:'同步来的系列', members:[syncedChapter], memberIds:[syncedChapter.id], resumeComicId:syncedChapter.id };
   let releaseSync;
   const waitForUpload = new Promise(resolve => { releaseSync = resolve; });
   await page.route('**/*', async route => {
@@ -31,11 +36,15 @@ async function check(browser, assets, width, mobile) {
       avatarRequests++;
       return route.fulfill({ path: path.resolve('public/ukp.png'), contentType: 'image/png' });
     }
-    if (name.startsWith('/media/cover/')) {
+    if (name.startsWith('/media/cover/') || name === '/media/source-cover/50001') {
       return route.fulfill({ contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#578490"/><circle cx="144" cy="98" r="47" fill="#fae4bb"/><path d="M0 209L80 110L210 265L240 200V320H0Z" fill="#182b4a"/><path d="M0 258L168 149L240 230V320H0Z" fill="#1a3042"/></svg>' });
     }
     if (name.startsWith('/api/')) {
       assert.notEqual(name, '/api/account/main/captcha');
+      if (name === '/api/account/main/sync/details') {
+        return route.fulfill({json:{ revision: detailsReady ? 1 : 0, working: sync && !detailsReady }});
+      }
+      if (name === '/api/library-series' && detailsReady) detailsReloads++;
       if (name === '/api/account/main/sync/status') {
         return route.fulfill({ json:{phase:'push',done:500,total:720} });
       }
@@ -54,7 +63,7 @@ async function check(browser, assets, width, mobile) {
           if (uploads === 2) return route.fulfill({ status:503, json:{error:'offline'} });
           sync = true;
         }
-        return route.fulfill({ json:{available:true,profile:mainProfile,sync,received:0,sent:sync?1:0} });
+        return route.fulfill({ json:{available:true,profile:mainProfile,sync,received:sync && uploads===1?1:0,sent:sync?1:0} });
       }
       if (name === '/api/account/main/email') {
         const body = request.postDataJSON();
@@ -96,7 +105,8 @@ async function check(browser, assets, width, mobile) {
       if (name === '/api/provider/login') jmUser = request.postDataJSON().username;
       if (name === '/api/account/main/resume') return route.fulfill({ json: { available:true, profile: mainProfile } });
       const tables = {
-        '/api/comics': chapters, '/api/collections': [], '/api/library-series': [series],
+        '/api/comics': sync ? [...chapters, syncedChapter] : chapters, '/api/collections': [],
+        '/api/library-series': sync ? [series, syncedSeries] : [series],
         '/api/provider/status': { available: true, authenticated: !!jmUser, username: jmUser },
         '/api/provider/login': { authenticated: !!jmUser, username: jmUser },
         '/api/downloads': { items: [] }, '/api/provider/favorites': { localComics: [], remoteItems: [], items: [] },
@@ -144,7 +154,12 @@ async function check(browser, assets, width, mobile) {
       assert(bounds.width >= 900 && bounds.height > 600);
       assert(await chapterList.evaluate(el => el.scrollHeight > el.clientHeight));
       await preview.locator('.series-view-card').screenshot({ path:'build/library-desktop.png' });
-      await preview.locator('[data-close-modal="series-dialog"]').click();
+      await preview.locator('.series-more summary').click();
+      await preview.getByRole('button', { name: '本子详情' }).click();
+      await page.locator('#detail-drawer.open').waitFor();
+      assert.equal(await page.locator('#detail-display-name').innerText(), chapters[0].displayName);
+      await page.locator('#detail-drawer [data-action="close-detail"]').click();
+      await preview.waitFor({state:'hidden'});
     }
     if (mobile) await page.locator('#mobile-nav-toggle').click();
     const card = page.locator('#account-dialog');
@@ -232,6 +247,24 @@ async function check(browser, assets, width, mobile) {
     await edit();
     await uploaded;
     assert.equal(uploads,4);
+    if (!mobile) {
+      const cover = page.locator('.series-card[data-series-id="synced-series"] img');
+      await cover.waitFor({ state: 'attached' });
+      assert(new URL(await cover.getAttribute('src'), page.url()).pathname === '/media/source-cover/50001');
+      await cover.evaluate(image => { image.loading = 'eager'; });
+      await page.waitForFunction(() => document.querySelector('.series-card[data-series-id="synced-series"] img')?.naturalWidth);
+    }
+    // The local metadata worker can finish after the cloud operation completes.
+    Object.assign(syncedChapter, { title:'海边来信', displayName:'海边来信', updatedAt:'2026-06-11', tags:['旅行'] });
+    syncedSeries.displayName = '海边来信';
+    detailsReady = true;
+    if (mobile) {
+      await page.waitForResponse(r => new URL(r.url()).pathname === '/api/library-series', {timeout: 12000});
+    } else {
+      await page.waitForFunction(() => document.querySelector('.series-card[data-series-id="synced-series"] .card-title')?.textContent === '海边来信',
+        null, {timeout: 12000});
+    }
+    assert(detailsReloads > 0);
     await card.locator('[data-main=disable]').click();
     await card.locator('#sync-key').waitFor();
     await edit();

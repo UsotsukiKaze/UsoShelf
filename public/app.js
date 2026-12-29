@@ -1,4 +1,4 @@
-import { createMainAccount } from './main-account.js?v=2.1.3';
+import { createMainAccount } from './main-account.js?v=2.1.4';
 import { createFavorites } from './favorites.js'
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -403,13 +403,41 @@ function isRemoteComic(comic) {
   return Boolean(comic?.remoteFavorite || comic?.remoteOnline);
 }
 
+function libraryCover(container, comic, albumId, label, { lazy = false } = {}) {
+  const image = document.createElement('img');
+  const sources = [];
+  if (comic?.coverPath) sources.push(comicCoverUrl(comic));
+  for (const id of new Set([comic?.sourceId, albumId])) {
+    if (id && /^\d+$/.test(id)) sources.push('/media/source-cover/' + id);
+  }
+  sources.push('/ukp.png');
+  image.alt = label;
+  image.decoding = 'async';
+  image.loading = lazy ? 'lazy' : 'eager';
+  image.fetchPriority = lazy ? 'auto' : 'high';
+  image.dataset.managedCover = '';
+  image.onload = () => image.classList.add('loaded');
+  image.onerror = () => {
+    if (sources.length) image.src = sources.shift();
+    else image.onerror = null;
+  };
+  image.src = sources.shift();
+  container.prepend(image);
+}
+
 function renderDetailCover(comic = state.activeComic) {
   if (!comic) return;
   const remoteComic = isRemoteComic(comic);
-  const coverUrl = remoteComic ? comic.coverUrl : (comic.coverPath ? comicCoverUrl(comic) : '');
-  $('#detail-cover').innerHTML = `${coverUrl ? `<img src="${coverUrl}" alt="封面">` : '<div class="cover-placeholder"><img src="/ukp.png" alt=""></div>'}
-
-    <button type="button" class="detail-cover-picker ${remoteComic ? 'hidden' : ''}" data-action="choose-comic-cover" title="选择本地图片作为封面">${icon('edit')}<span>选择封面</span></button>`;
+  const container = $('#detail-cover');
+  container.innerHTML = `<button type="button" class="detail-cover-picker ${remoteComic ? 'hidden' : ''}" data-action="choose-comic-cover" title="选择本地图片作为封面">${icon('edit')}<span>选择封面</span></button>`;
+  if (remoteComic) {
+    const image = document.createElement('img');
+    image.alt = '封面';
+    image.src = comic.coverUrl || '/ukp.png';
+    container.prepend(image);
+  } else {
+    libraryCover(container, comic, comic.seriesId, '封面');
+  }
 }
 
 
@@ -1923,6 +1951,8 @@ function seriesStateSignature(seriesItems) {
     series.updateAvailableCount,
     series.lastCheckedAt,
     series.updateError,
+    series.members[0]?.coverPath,
+    series.members[0]?.updatedAt,
   ]));
 }
 
@@ -2250,7 +2280,7 @@ function cardTemplate(comic, revealIndex = 0) {
   const author = comic.authors.join(' · ') || (comic.sourceStatus === 'pending' ? '等待匹配信息' : '未知作者');
   const progress = comic.lastReadAt && comic.pageCount ? Math.min(100, Math.round(((comic.progressPage + 1) / comic.pageCount) * 100)) : 0;
   const pages = comic.lastReadAt && comic.pageCount ? `${Math.min(comic.progressPage + 1, comic.pageCount)} / ${comic.pageCount} 页` : (comic.pageCount ? `${comic.pageCount} 页` : '');
-  const coverUrl = remoteFavorite ? comic.coverUrl : (comic.coverPath ? comicCoverUrl(comic) : '');
+  const coverUrl = remoteFavorite ? comic.coverUrl : (!comic.sourceId && comic.coverPath ? comicCoverUrl(comic) : '');
   return `<article class="library-card comic-card ${remoteFavorite ? 'remote-favorite-card' : ''}" data-comic-id="${comic.id}" draggable="${remoteFavorite ? 'false' : 'true'}" tabindex="0" title="${remoteFavorite ? 'JM 收藏 · 尚未下载，点击查看详情' : '拖到左侧收藏目录，或点击查看详情'}" style="--reveal-index:${revealIndex}">
     <div class="card-cover">
       <div class="card-fallback"></div>
@@ -2297,12 +2327,9 @@ function seriesCardTemplate(series, revealIndex = 0) {
   const updateCount = Number(series.updateAvailableCount || 0);
   const isSourceSeries = series.kind === 'source' || Boolean(series.isSourceSeries);
   if (isSourceSeries) {
-    const cover = series.members[0];
     return `<article class="library-card series-card source-series-card ${updateCount ? 'has-series-update' : ''}" data-series-id="${series.id}" draggable="true" tabindex="0" title="JM 原生多 P 作品 · 可拖到左侧收藏目录" style="--reveal-index:${revealIndex}">
       <div class="source-series-card-cover card-cover">
         <div class="card-fallback"></div>
-        ${cover?.coverPath ? `<img src="${comicCoverUrl(cover)}" alt="${escapeHtml(series.displayName)} 的默认封面" loading="lazy">` : ''}
-
         <span class="source-series-mark">禁漫书库</span>
         ${libraryStorageBadge(series.members)}
         ${updateCount ? `<span class="series-update-badge">${icon('refresh')}${updateCount} P 更新</span>` : ''}
@@ -2431,7 +2458,18 @@ function renderLibrary() {
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', String(active));
   });
-  $$('#comic-grid img').forEach((image) => {
+  const seriesById = new Map(visibleSeries.map(series => [series.id, series]));
+  for (const cover of $$('#comic-grid .source-series-card-cover')) {
+    const series = seriesById.get(cover.closest('.source-series-card').dataset.seriesId);
+    const main = series.members[0];
+    libraryCover(cover, main, series.sourceSeriesId || main?.seriesId, series.displayName + ' 的默认封面', { lazy: true });
+  }
+  const comicsById = new Map(standalone.filter(comic => comic.sourceId && !comic.remoteFavorite).map(comic => [comic.id, comic]));
+  for (const card of $$('#comic-grid .comic-card:not(.remote-favorite-card)')) {
+    const comic = comicsById.get(card.dataset.comicId);
+    if (comic) libraryCover($('.card-cover', card), comic, comic.seriesId, comic.displayName + ' 的封面', { lazy: true });
+  }
+  $$('#comic-grid img:not([data-managed-cover])').forEach((image) => {
     if (image.complete && image.naturalWidth) image.classList.add('loaded');
     image.addEventListener('load', () => image.classList.add('loaded'), { once: true });
     image.addEventListener('error', () => image.remove(), { once: true });
@@ -2532,6 +2570,13 @@ function seriesChips(comic) {
   return compact.join('');
 }
 
+function renderDetailSource(comic, remoteFavorite) {
+  const series = comic.seriesId && comic.seriesId !== comic.sourceId ? ` · 系列 JM${comic.seriesId} 第${comic.chapterIndex}话` : '';
+  $('#detail-source').textContent = remoteFavorite
+    ? `JM${comic.favoriteAlbumId || comic.sourceId} · ${comic.remoteOnline ? 'JMonline' : 'JM 收藏'} · ${comic.inShelf ? '已在书架' : '尚未加入书架'}`
+    : (comic.sourceId ? `JM${comic.sourceId}${series}${comic.pageCount > 0 ? ` · ${comic.pageCount} 页` : ''}` : `本地作品 · ${comic.pageCount || 0} 页`);
+}
+
 function showDetail(comicId) {
   const comic = findComic(comicId);
   if (!comic || !visibleComic(comic)) return;
@@ -2545,10 +2590,7 @@ function showDetail(comicId) {
   $('#detail-drawer').classList.toggle('is-remote-favorite', remoteFavorite);
   $('#detail-display-name').textContent = comic.displayName;
   $('#detail-original-title').textContent = comic.nickname && comic.title ? comic.title : '';
-  const series = comic.seriesId && comic.seriesId !== comic.sourceId ? ` · 系列 JM${comic.seriesId} 第${comic.chapterIndex}话` : '';
-  $('#detail-source').textContent = remoteFavorite
-    ? `JM${comic.favoriteAlbumId || comic.sourceId} · ${comic.remoteOnline ? 'JMonline' : 'JM 收藏'} · ${comic.inShelf ? '已在书架' : '尚未加入书架'}`
-    : (comic.sourceId ? `JM${comic.sourceId}${series} · ${comic.pageCount || 0} 页` : `本地作品 · ${comic.pageCount || 0} 页`);
+  renderDetailSource(comic, remoteFavorite);
   $('#detail-read').classList.toggle('hidden', remoteFavorite);
   $('#detail-read').innerHTML = `${icon('play')}${comic.lastReadAt ? '继续阅读' : '开始阅读'}`;
   configureOnlineDetailActions(comic);
@@ -3906,6 +3948,14 @@ async function createSeries(event) {
   } finally { setBusy(submit,false) }
 }
 
+function chapterSummary(comic) {
+  return [
+    comic.sourceId && 'JM' + escapeHtml(comic.sourceId),
+    comic.pageCount > 0 && comic.pageCount + ' 页',
+    comic.lastReadAt && `读到 ${Number(comic.progressPage || 0) + 1} 页`,
+  ].filter(Boolean).join(' · ');
+}
+
 function showSeries(seriesId, { preserveScroll = false } = {}) {
   const series = state.series.find((item) => item.id === seriesId);
   if (!series) return;
@@ -3957,6 +4007,9 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
   $('#series-edit').classList.toggle('hidden', isSourceSeries);
   $('#series-dissolve').classList.toggle('hidden', isSourceSeries);
   $('.series-more').classList.toggle('hidden', !isSourceSeries);
+  const mainDetail = $('.series-more [data-action="show-series-comic-detail"]');
+  mainDetail.dataset.comicId = series.members[0]?.id || '';
+  mainDetail.disabled = !mainDetail.dataset.comicId;
   continueButton.classList.remove('hidden');
   $('.series-more [data-action="dissolve-series"] span:last-child').textContent = '移除书库';
   const bookList = $('#series-book-list');
@@ -3969,11 +4022,13 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
         bookList.querySelector('.series-chips').innerHTML = seriesChips(cover);
     });
     bookList.innerHTML = `<div class="source-series-hero">
-      <div class="source-series-hero-cover">${cover?.coverPath ? `<img src="${comicCoverUrl(cover)}" alt="${escapeHtml(series.displayName)} 的默认封面" loading="eager" decoding="async">` : '<span class="series-book-cover-empty"></span>'}${series.members.length > 1 ? `<span>${series.members.length} P</span>` : ''}</div>
+      <div class="source-series-hero-cover">${series.members.length > 1 ? `<span>${series.members.length} P</span>` : ''}</div>
       <div class="source-series-hero-info"><strong>JM${escapeHtml(series.sourceSeriesId || cover?.seriesId || cover?.sourceId || '')}</strong><div class="series-chips">${tags}</div></div>
-    </div><div class="source-series-chapter-list">${series.members.map((comic, index) => `<button type="button" class="source-series-chapter ${comic.id === resume?.id && comic.lastReadAt ? 'is-resume-chapter' : comic.lastReadAt && comic.progressPage + 1 >= comic.pageCount ? 'is-read-chapter' : ''}" data-action="read-source-series-comic" data-comic-id="${comic.id}" style="--reveal-index:${index}">
-      ${series.members.length > 1 ? `<b>P${escapeHtml(comic.chapterIndex || index + 1)}</b>` : ''}<span><strong>${escapeHtml(comic.displayName)}</strong><small>${comic.sourceId ? `JM${escapeHtml(comic.sourceId)} · ` : ''}${comic.pageCount || 0} 页${comic.lastReadAt ? ` · 读到 ${Number(comic.progressPage || 0) + 1} 页` : ''}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
+    </div><div class="source-series-chapter-list">${series.members.map((comic, index) => `<button type="button" class="source-series-chapter ${comic.id === resume?.id && comic.lastReadAt ? 'is-resume-chapter' : comic.lastReadAt && comic.pageCount > 0 && comic.progressPage + 1 >= comic.pageCount ? 'is-read-chapter' : ''}" data-action="read-source-series-comic" data-comic-id="${comic.id}" style="--reveal-index:${index}">
+      ${series.members.length > 1 ? `<b>P${escapeHtml(comic.chapterIndex || index + 1)}</b>` : ''}<span><strong>${escapeHtml(comic.displayName)}</strong><small>${chapterSummary(comic)}</small></span>${icon(comic.lastReadAt ? 'bookmark' : 'arrow-right')}
     </button>`).join('')}</div>`;
+    libraryCover(bookList.querySelector('.source-series-hero-cover'), cover,
+      series.sourceSeriesId || cover?.seriesId, series.displayName + ' 的默认封面');
   } else {
     bookList.innerHTML = series.members.map((comic, index) => `<div class="custom-volume">
       <button type="button" class="series-book-entry" data-action="show-series-comic-detail" data-comic-id="${comic.id}">
@@ -3984,7 +4039,7 @@ function showSeries(seriesId, { preserveScroll = false } = {}) {
     </div>`).join('');
   }
   favoritesUI.attach('#series-book-list .source-series-hero-info', isSourceSeries ? series : null);
-  openModal('series-dialog');
+  if (!preserveScroll) openModal('series-dialog');
   const currentList = $('.source-series-chapter-list', chapterScroll) || chapterScroll;
   currentList.scrollTop = scrollTop;
   if (!preserveScroll && isSourceSeries) {
@@ -5053,6 +5108,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'select-series-comic') selectSeriesComic(event.target.closest('[data-comic-id]').dataset.comicId);
   if (action === 'remove-series-selection') removeSeriesSelection(event.target.closest('[data-comic-id]').dataset.comicId);
   if (action === 'show-series-comic-detail') {
+    $('.series-more').open = false;
     const comicId = event.target.closest('[data-comic-id]').dataset.comicId;
     const comic = state.activeSeries?.members.find((item) => item.id === comicId);
     closeModal('series-dialog');
@@ -5146,10 +5202,37 @@ const mainAccount = createMainAccount({
       await loadLibrary();
     }
   },
-  async reloadShelf() {
-    state.settings = await api('/api/settings');
-    await Promise.all([loadCollections(), loadSeries(), loadLibrary()]);
-    renderLibrary();
+  async reloadShelf({ detailsOnly = false } = {}) {
+    if (!detailsOnly) {
+      state.settings = await api('/api/settings');
+    }
+    const loads = [loadSeries(), loadLibrary()];
+    if (!detailsOnly) loads.push(loadCollections());
+    await Promise.all(loads);
+    if (!detailsOnly) return;
+
+    const active = state.activeComic;
+    if (active?.sourceId && !active.remoteFavorite && !active.remoteOnline && $('#detail-drawer').classList.contains('open')) {
+      const updated = findComic(active.id);
+      if (updated && updated.updatedAt !== active.updatedAt) {
+        state.activeComic = updated;
+        $('#detail-display-name').textContent = updated.displayName;
+        $('#detail-original-title').textContent = updated.nickname ? updated.title : '';
+        renderDetailSource(updated, false);
+        renderDetailMetadata(updated);
+        if (updated.coverPath !== active.coverPath) renderDetailCover(updated);
+      }
+    }
+    const current = state.activeSeries;
+    if (current?.kind === 'source' && $('#series-dialog:not(.hidden):not(.is-closing)')) {
+      const updated = state.series.find(item => item.id === current.id);
+      if (updated?.members.some((member, index) => member.updatedAt !== current.members[index]?.updatedAt)) {
+        const tagsOpen = Boolean($('#series-dialog .series-more-tags[open]'));
+        showSeries(updated.id, { preserveScroll: true });
+        const tags = $('#series-dialog .series-more-tags');
+        if (tags) tags.open = tagsOpen;
+      }
+    }
   }
 });
 $('#account-logout').addEventListener('click', logoutProviderAccount);

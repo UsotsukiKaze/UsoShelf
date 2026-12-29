@@ -215,7 +215,9 @@ class ShelfReplica:
         self.worker = None
         self.clean = None
         self.retry = {}
-        self.hydrated = False
+        self.details_revision = 0
+        self.details_lock = threading.Lock()
+        self.details_stop = threading.Event()
         self.pending_refresh = False
         with database.lock, database.connection as db:
             db.execute("""CREATE TABLE IF NOT EXISTS shelf_replica(
@@ -273,8 +275,6 @@ class ShelfReplica:
             # Detect edits by this connection and by other connections during network I/O.
             version = db.execute("PRAGMA data_version").fetchone()[0]
             if not push_first and not incoming and not self.pending_refresh and self.clean == (uid, cursor, db.total_changes, version):
-                if self.retry:
-                    self.schedule_details()
                 return {"received": 0, "sent": 0, "updated": False, "revision": cursor}
             wire = json.loads(state[1])
             local = records(db)
@@ -312,6 +312,8 @@ class ShelfReplica:
         self.pending_refresh |= bool(accepted)
         for source in sources:
             database.ensure_source_series(source)
+        if any(name.startswith("book/") and value is not None for name, value in accepted.items()):
+            self.schedule_details()
 
         packed = indexed(local)
         sent = 0
@@ -336,40 +338,88 @@ class ShelfReplica:
         if push_first and not sent:
             return self.run(uid, code, remote, progress=progress)
         self.clean = (uid, cursor, changes_seen, version)
-        refreshed = self.hydrated or self.pending_refresh
-        self.hydrated = self.pending_refresh = False
-        self.schedule_details()
+        refreshed = self.pending_refresh
+        self.pending_refresh = False
         return {"received": len(accepted), "sent": sent, "updated": refreshed, "revision": cursor}
 
     def schedule_details(self):
-        if self.worker and self.worker.is_alive():
+        if self.provider is None:
             return
-        with self.database.lock:
-            rows = self.database.connection.execute("""SELECT DISTINCT coalesce(series_id,source_id) FROM comics
-                WHERE title='JM'||source_id AND source_status='online' ORDER BY last_read_at DESC,created_at DESC""").fetchall()
-        self.retry = {r[0]: self.retry.get(r[0], 0) for r in rows}
-        ids = [album for album, due in self.retry.items() if due < time.monotonic()]
-        if ids:
-            self.worker = threading.Thread(target=self.details, args=(ids[:16],), daemon=True)
-            self.worker.start()
+        # No network work while holding this lock or the database lock.
+        with self.details_lock:
+            if self.details_stop.is_set() or (self.worker and self.worker.is_alive()):
+                return
+            with self.database.lock:
+                rows = self.database.connection.execute("""SELECT coalesce(nullif(series_id,''),source_id) album,
+                    source_id FROM comics WHERE title='JM'||source_id AND source_status='online'
+                    AND coalesce(root_path,'')='' ORDER BY last_read_at DESC,created_at DESC""").fetchall()
+            pending = {}
+            for album, source in rows:
+                pending.setdefault(album, set()).add(source)
+            self.retry = {album: self.retry.get(album, 0) for album in pending}
+            now = time.monotonic()
+            batch = [(album, pending[album]) for album, due in self.retry.items() if due <= now][:16]
+            if batch:
+                for album, _ in batch:
+                    self.retry[album] = now + 120
+                self.worker = threading.Thread(target=self.details, args=(batch,), name="shelf-metadata", daemon=True)
+                self.worker.start()
 
-    def details(self, ids):
-        for album in ids:
+    def details_status(self):
+        self.schedule_details()
+        with self.details_lock:
+            return {"revision": self.details_revision, "working": bool(self.worker and self.worker.is_alive())}
+
+    def stop_details(self):
+        with self.details_lock:
+            self.details_stop.set()
+            worker = self.worker
+        if worker:
+            worker.join(timeout=1)
+        return not worker or not worker.is_alive()
+
+    def details(self, batch):
+        for album, wanted in batch:
+            if self.details_stop.is_set():
+                return
             try:
-                self.retry[album] = time.monotonic() + 120
-                if hasattr(self.provider, "inspect_series"):
-                    data = self.provider.inspect_series(album, background=True)
-                    common = {k: data[k] for k in DETAIL_FIELDS if k in data}
-                    data = {"items": [{**common, **chapter} for chapter in data["items"]]}
-                else:
-                    data = self.provider.lookup(album, defer_covers=True)
-                for item in data.get("items") or [data]:
-                    source = str(item["sourceId"])
-                    with self.database.lock:
-                        existing = self.database.get_comic_by_source(source)
-                        if existing and existing["title"] == "JM" + source and not existing["rootPath"]:
-                            details = {k: item[k] for k in DETAIL_FIELDS if k in item}
-                            self.database.update_comic(existing["id"], details)
-                            self.hydrated = True
+                data = self.provider.inspect_series(album, background=True)
+                items = data.get("items", [])
             except Exception:
-                self.retry[album] = time.monotonic() + 120
+                continue
+            if not wanted.issubset({str(item.get("sourceId")) for item in items}):
+                # A recently synced chapter may be newer than the local manifest.
+                try:
+                    data = self.provider.inspect_series(album, fresh=True, background=True)
+                    items = data.get("items", [])
+                except Exception:
+                    # Matching chapters can still use the cached manifest.
+                    pass
+            if self.details_stop.is_set():
+                return
+            common = {k: data[k] for k in DETAIL_FIELDS if k in data and data[k]}
+            # Album page counts describe one work, not each chapter in a series.
+            if len(items) != 1:
+                common.pop("pageCount", None)
+            changed = False
+            try:
+                with self.database.lock:
+                    for item in items:
+                        source = str(item.get("sourceId"))
+                        if source not in wanted:
+                            continue
+                        existing = self.database.get_comic_by_source(source)
+                        if (not existing or existing["title"] != "JM" + source or existing["rootPath"]
+                                or existing["sourceStatus"] != "online" or (existing["seriesId"] or source) != album):
+                            continue
+                        details = {**common, **{k: item[k] for k in DETAIL_FIELDS if item.get(k)}}
+                        if existing["coverPath"]:
+                            details.pop("coverPath", None)
+                        patch = {k: v for k, v in details.items() if v != existing.get(k)}
+                        if patch:
+                            self.database.update_comic(existing["id"], patch)
+                            changed = True
+            finally:
+                if changed:
+                    with self.details_lock:
+                        self.details_revision += 1
